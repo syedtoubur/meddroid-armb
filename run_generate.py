@@ -40,20 +40,9 @@ with open(REC, "w") as f:
 todo = [c for c in cases if c["id"] not in done][: max(0, N_LIMIT - len(done)) if not SMOKE else N_LIMIT]
 print(f"already done {len(done)}, to do now {len(todo)}", flush=True)
 
-# ---- llama.cpp (prebuilt CUDA release, same as xiaohuang610/meddroid-v9-grounded-sft-t4)
-import requests
-TAG = "b13559"; BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}"
-BIN = f"{TMP}/llama_bin"
-if not glob.glob(f"{BIN}/**/llama-server", recursive=True):
-    os.makedirs(BIN, exist_ok=True)
-    for name in (f"llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", f"cudart-llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz"):
-        p = f"{BIN}/{name}"
-        with requests.get(f"{BASE}/{name}", stream=True, timeout=300) as r:
-            r.raise_for_status()
-            with open(p, "wb") as fo:
-                for ch in r.iter_content(1 << 20): fo.write(ch)
-        tarfile.open(p).extractall(BIN); os.remove(p)
-SRV = glob.glob(f"{BIN}/**/llama-server", recursive=True)[0]; os.chmod(SRV, 0o755)
+# ---- llama.cpp (prebuilt CUDA release)
+import requests, llamabin
+llamabin.get()
 
 # ---- teacher GGUF
 from huggingface_hub import hf_hub_download
@@ -66,31 +55,14 @@ TEACHER = {"repo": TEACHER_REPO, "file": TEACHER_FILE, "bytes": os.path.getsize(
 print("teacher:", TEACHER, f"({time.time()-t:.0f}s)", flush=True)
 json.dump(TEACHER, open(f"{W}/teacher_info.json", "w"), indent=1)
 
-# ---- server
-env = dict(os.environ)
-env["LD_LIBRARY_PATH"] = ":".join(sorted({os.path.dirname(p) for p in glob.glob(f"{BIN}/**/*.so*", recursive=True)}) | {"/usr/local/nvidia/lib64", "/usr/local/cuda/lib64"}) + ":" + env.get("LD_LIBRARY_PATH", "")
-LOG = open(f"{W}/llama_server.log", "w")
-srv = subprocess.Popen([SRV, "-m", GGUF, "-ngl", "99", "-ts", "1,1", "-c", str(CTX_SLOT * NP), "-np", str(NP),
-                        "--host", "127.0.0.1", "--port", "8080", "--seed", "42"], stdout=LOG, stderr=subprocess.STDOUT, env=env)
-S = requests.Session()
-for _ in range(600):
-    try:
-        if S.get("http://127.0.0.1:8080/health", timeout=2).json().get("status") == "ok": break
-    except Exception: pass
-    if srv.poll() is not None: break
-    time.sleep(2)
-else:
-    pass
-if srv.poll() is not None:
-    LOG.flush(); print(open(f"{W}/llama_server.log").read()[-3000:]); raise SystemExit("FAIL: llama-server did not start")
+# ---- server (2 GPUs, layers split evenly)
+srv, complete = llamabin.serve(GGUF, NP, CTX_SLOT, extra=("-ts", "1,1"), log_path=f"{W}/llama_server.log")
 print("server up", round(time.time() - T0), "s;", subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv"], capture_output=True, text=True).stdout, flush=True)
 
 TOK = collections.Counter()
 def llm(messages, max_tokens, temperature):
-    r = S.post("http://127.0.0.1:8080/completion", timeout=1800, json={
-        "prompt": armb.gemma(messages), "n_predict": max_tokens, "temperature": temperature, "top_k": 40, "top_p": 0.95,
-        "stop": ["<end_of_turn>", "<start_of_turn>"], "cache_prompt": True, "seed": 42})
-    r.raise_for_status(); j = r.json(); tm = j.get("timings") or {}
+    j = complete(armb.gemma(messages), max_tokens, temperature)
+    tm = j.get("timings") or {}
     TOK["prompt"] += tm.get("prompt_n", 0); TOK["gen"] += tm.get("predicted_n", 0); TOK["gen_ms"] += tm.get("predicted_ms", 0)
     if j.get("truncated") or j.get("stop_type") == "limit":
         TOK["hit_limit"] += 1

@@ -14,6 +14,11 @@ training pairs use only the plain official prompt from `meddroid_eval.py`.
 | `armb.py` | teacher prompts, fix loop, pair export |
 | `run_generate.py` | Kaggle T4 x2 runner (llama.cpp server, checkpoint/resume, smoke mode) |
 | `quality_report.py` | data-quality table for any pair file |
+| `llamabin.py` | prebuilt llama.cpp CUDA download + llama-server helper |
+| `train_stage1.py` | W6: Notebook A's Stage 1 recipe unchanged, dataset path parameterised, GGUF export + checks |
+| `eval_val.py` / `metrics.py` | W7: official harness on 300 val cases (+60 wrong-anchor cases), all metrics |
+
+Every runner has a smoke mode (`*_SMOKE=1`) that runs the whole path on a few cases and prints `FAIL:` lines; the full run only starts after a clean smoke run.
 
 `meddroid_eval.py` (the official harness) comes from the competition dataset and is not copied here.
 
