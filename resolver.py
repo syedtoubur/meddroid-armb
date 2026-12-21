@@ -68,8 +68,24 @@ NEWBORN = re.compile(r"newborn|neonat|preterm|born at|gestation|\b\d+[- ](?:day|
 PREG = re.compile(r"pregnan|gestation|postpartum|puerper|trimester|gravida|deliver", re.I)
 
 
+def strong_match(name: str, code: str) -> bool:
+    """A full code must cover at least half of the name's own words (a synonym/expansion counts): 'Burkitt lymphoma'
+    is not accepted for 'Diffuse large B-cell lymphoma' just because both say lymphoma."""
+    d = _words(desc(code))
+    own = [w for w in re.findall(r"[a-z0-9]+", str(name).lower()) if len(w) >= 3 and w not in WSTOP]
+    if not d or not own:
+        return False
+    hit = 0
+    for w in own:
+        w1 = w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("is", "us", "ss")) else w
+        if w1 in d or any(x in d for x in EXPAND.get(w1, [])):
+            hit += 1
+    return hit >= max(1, -(-len(own) // 2))
+
+
 def check(name: str, code: str, case: str = ""):
-    """case: the case text, used to reject perinatal (P) codes in non-newborns and obstetric (O) codes outside pregnancy."""
+    """case: the case text, used to reject perinatal (P) codes in non-newborns and obstetric (O) codes outside pregnancy.
+    A 3-character category needs one shared meaningful word with the name; a longer code must cover half the name."""
     code = (code or "").strip().upper()
     if not valid(code):
         return False, None, f"code {code!r} not in ICD-10-CM"
@@ -77,19 +93,11 @@ def check(name: str, code: str, case: str = ""):
         return False, None, f"code {code} is a newborn (perinatal) code but the patient is not a newborn"
     if case and code[0] == "O" and not PREG.search(case):
         return False, None, f"code {code} is a pregnancy code but the case does not mention pregnancy"
-    if _overlap(name, code):
+    if len(code) <= 3 and _overlap(name, code):
+        return True, code, "ok (category)"
+    if len(code) > 3 and (strong_match(name, code) or (_overlap(name, code) and _overlap(name, code[:3]) and strong_match(name, code[:3]))):
         return True, code, "ok"
-    parent = code[:3]
-    if parent != code and valid(parent) and _overlap(name, parent):
-        return True, code, "ok via parent " + parent
     return False, None, f"code {code} ({desc(code)[:60]}) does not match name {name!r}"
-
-
-if __name__ == "__main__":
-    for n, c in [("Tumor lysis syndrome", "E88.3"), ("Osteosarcoma", "C44.9"), ("Disseminated intravascular coagulation", "P60"),
-                 ("Disseminated intravascular coagulation", "D65"), ("Pneumonia", "J18.9"), ("Sarcoidosis", "D86.9"),
-                 ("Synovial sarcoma", "C49.9"), ("Hepatic masses", "K76.9")]:
-        print(n, c, check(n, c, "A 55-year-old woman"))
 
 
 _INDEX = None

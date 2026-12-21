@@ -95,9 +95,61 @@ def _is_background(name: str, case_txt: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- plan changes 3, 4, 6, 7
+CONFIRM = re.compile(r"\b(?:biops|histolog|histopatholog|patholog|cytolog|immunohisto|genetic|sequenc|mutation|variant|karyotyp|"
+                     r"cultures? (?:grew|was positive|were positive|yielded)|grew\b|pcr (?:was )?positive|positive for|"
+                     r"confirm|diagnosed with|consistent with)\w*", re.I)
+LIMITS = {"against": 25, "red flag": 35, "anchoring": 60, "fact": 12, "why": 30, "question": 30}
+
+
+def likelihood_cap(case_txt: str) -> int:
+    """Up to 90 when the case already holds a confirming result (hidden cases do, per the host), else up to 70."""
+    return 90 if CONFIRM.search(case_txt) else 70
+
+
+def _grams(text: str, n: int = 6) -> set:
+    w = re.findall(r"[a-z0-9]+", str(text).lower())
+    return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def article_only(article: str, case_txt: str) -> set:
+    """6-word phrases found in the article but not in the case: copying one means using privileged information."""
+    return _grams(article) - _grams(case_txt) if article else set()
+
+
+def leaks(text: str, banned: set) -> bool:
+    return bool(banned) and bool(_grams(text) & banned)
+
+
+def too_long(text: str, kind: str) -> bool:
+    return len(str(text).split()) > LIMITS[kind]
+
+
+def icd_category_fallback(obj: dict, case_txt: str) -> dict:
+    """Plan change 6: when the teacher's full code does not match the name but its own 3-character category does, keep
+    only the category (a correct category earns partial credit; a wrong full code scores lower). Only shortens the
+    teacher's own code; never picks a different code."""
+    for d in obj.get("differential") or []:
+        if not isinstance(d, dict):
+            continue
+        code = str(d.get("icd10") or "").strip().upper()
+        name = str(d.get("name") or "")
+        if len(code) > 3 and not resolver.check(name, code, case_txt)[0]:
+            if resolver.check(name, code[:3], case_txt)[0]:
+                d["icd10"] = code[:3]
+    return obj
+
+
 # ---------------------------------------------------------------- p_dx checks (§5.1 #1-7)
-def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True) -> list:
-    """full=True: all checks (training data). Model outputs on val are scored by metrics(), not this."""
+TRUTH_MSG = "the most likely diagnosis must be among the first entries"
+
+
+def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, article: str = "", truth_max_rank: int = 1,
+             hide_truth: bool = False) -> list:
+    """full=True: all checks (training data). Model outputs on val are scored by metrics(), not this.
+    article: privileged text whose 6-word phrases must not appear unless the case has them too.
+    truth_max_rank: 1 = confirmed diagnosis first (hinted answers); 3 = top 3 is enough (unhinted answers).
+    hide_truth: never name the confirmed diagnosis in a problem message (unhinted path)."""
     raw = M.pick_json(dx_text)
     if not isinstance(raw, dict):
         return ["the answer is not a JSON object"]
@@ -107,6 +159,7 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True) -> 
     p = [x for x in probs if not x.startswith(("questions", "tests"))]
     case_txt = M.case_text(case)
     g = Ground(case_txt)
+    banned = article_only(article, case_txt)
 
     # #1 clean round-trip: nothing dropped or invented by the official parser
     raw_diff = [d for d in raw.get("differential") or [] if isinstance(d, dict) and d.get("name")]
@@ -130,9 +183,9 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True) -> 
         if not d["facts"]:
             p.append(f"differential[{i}] {d['name']!r} cites no facts")
 
-    # #3 truth first
-    if truth is not None and truth_rank(truth, names) != 1:
-        p.append(f"the confirmed diagnosis ({normalise_dx(truth)}) must be the first entry")
+    # #3 truth first (or top 3 for unhinted answers)
+    if truth is not None and not 1 <= truth_rank(truth, names) <= truth_max_rank:
+        p.append(TRUTH_MSG if hide_truth else f"the confirmed diagnosis ({normalise_dx(truth)}) must be the first entry")
 
     # #4 names: no CamelCase, no duplicates, no vague words, no findings/background conditions
     for i, n in enumerate(names):
@@ -152,8 +205,9 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True) -> 
     lk = [d["likelihood"] for d in out["differential"]]
     if lk != sorted(lk, reverse=True):
         p.append("likelihoods must go down from first to last")
-    if lk and lk[0] > 80:
-        p.append(f"first likelihood {lk[0]} is too confident for a case that stops before the confirming test (keep it at or below 70-80)")
+    cap = likelihood_cap(case_txt)
+    if lk and lk[0] > cap:
+        p.append(f"first likelihood {lk[0]} is too confident for what this case shows (keep it at or below {cap})")
 
     # #5 ICD-10-CM
     for d in out["differential"]:
@@ -182,6 +236,24 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True) -> 
             p.append(f"red flag {i + 1} is cut off or too short: {x!r}")
         if any(_near_dup(x, rf[j]) for j in range(i)):
             p.append(f"red flag {i + 1} repeats an earlier one")
+
+    # word limits (plan change 7) and article-only phrases (plan change 3)
+    for f in out["facts"]:
+        if too_long(f["text"], "fact"):
+            p.append(f"fact {f['id']} is longer than {LIMITS['fact']} words")
+    for d in out["differential"]:
+        if too_long(d["against"], "against"):
+            p.append(f"'against' for {d['name']!r} is longer than {LIMITS['against']} words")
+    for i, x in enumerate(rf):
+        if too_long(x, "red flag"):
+            p.append(f"red flag {i + 1} is longer than {LIMITS['red flag']} words")
+    if out.get("anchoring") and too_long(out["anchoring"]["text"], "anchoring"):
+        p.append(f"anchoring text is longer than {LIMITS['anchoring']} words")
+    texts = [("fact " + f["id"], f["text"]) for f in out["facts"]] + [(f"'against' for {d['name']!r}", d["against"]) for d in out["differential"]] \
+        + [(f"red flag {i + 1}", x) for i, x in enumerate(rf)] + ([("anchoring text", out["anchoring"]["text"])] if out.get("anchoring") else [])
+    for where, t in texts:
+        if leaks(t, banned):
+            p.append(f"{where} uses information that is not in the CASE; use only what the CASE states")
 
     # anchoring: honest verdict about the given working diagnosis
     wd = case.get("wd")
@@ -223,7 +295,7 @@ def _known_measure(q: str, case_low: str):
     return None
 
 
-def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: str | None = None) -> list:
+def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: str | None = None, article: str = "") -> list:
     raw = M.pick_json(qt_text)
     if not isinstance(raw, dict):
         return ["the answer is not a JSON object"]
@@ -234,7 +306,18 @@ def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: 
         return probs
     p = [x for x in probs if x.startswith(("questions", "tests"))]
     case_low = M.case_text(case).lower()
+    banned = article_only(article, M.case_text(case))
     n = len(names)
+    for i, q in enumerate(rq):
+        if too_long(q["text"], "question"):
+            p.append(f"question {i + 1} is longer than {LIMITS['question']} words")
+        if leaks(q["text"], banned):
+            p.append(f"question {i + 1} uses information that is not in the CASE")
+    for i, t in enumerate(rt):
+        if too_long(t.get("why"), "why"):
+            p.append(f"test {i + 1} 'why' is longer than {LIMITS['why']} words")
+        if leaks(t.get("why"), banned):
+            p.append(f"test {i + 1} 'why' uses information that is not in the CASE")
     rq = [q for q in raw.get("questions") or [] if isinstance(q, dict) and q.get("text")]
     rt = [t for t in raw.get("tests") or [] if isinstance(t, dict) and t.get("name")]
     if len(rq) != 3:

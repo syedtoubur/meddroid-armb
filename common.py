@@ -152,3 +152,46 @@ def alternatives(reasoning: str, truth: str) -> list:
         seen.add(k)
         out.append(a)
     return out
+
+
+# ---------------------------------------------------------------- hidden-case layout (plan change 5)
+EXAM = re.compile(r"\b(?:examination|on exam|physical exam|auscultat|palpat|vital sign|blood pressure|heart rate|pulse|temperature|"
+                  r"tender|murmur|rales|crackles|neurologic(?:al)? exam|was alert|appeared|febrile|afebrile|oriented|reflexes)\b", re.I)
+LABS = re.compile(r"\b(?:laborator|serum|plasma|blood test|blood count|cbc|hemoglobin|haemoglobin|platelet|leukocyt|white blood|"
+                  r"creatinine|sodium|potassium|glucose|c-reactive|crp|esr|ferritin|urinalysis|culture|serolog|antibod|titer|titre|"
+                  r"pcr|x-ray|radiograph|ultrasound|ultrasonograph|sonograph|\bct\b|computed tomograph|mri|magnetic resonance|"
+                  r"echocardiogra|electrocardiogra|ecg|ekg|biops|histolog|patholog|cytolog|smear|aspirate|scan|angiogra|endoscop)\w*", re.I)
+AGE_SEX = re.compile(r"\b(\d{1,3})[- ](?:year|yr)s?[- ]old\s+(man|woman|male|female|boy|girl|gentleman|lady)\b", re.I)
+
+
+def split_fields(cc: str, hx: str) -> dict:
+    """Rule-based split of one case text into the official fields (age, sex, cc, hx, ex, labs), the layout hidden cases use.
+    Every sentence stays word for word in exactly one field; nothing is added."""
+    out = {"cc": cc}
+    m = AGE_SEX.search(hx[:300])
+    if m:
+        out["age"] = m.group(1)
+        out["sex"] = "Male" if m.group(2).lower() in ("man", "male", "boy", "gentleman") else "Female"
+    sents = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", hx)
+    h, e, l = [], [], []
+    for i, s in enumerate(sents):
+        if i == 0:
+            h.append(s)
+        elif LABS.search(s):
+            l.append(s)
+        elif EXAM.search(s):
+            e.append(s)
+        else:
+            h.append(s)
+    out["hx"] = " ".join(h)
+    if e:
+        out["ex"] = " ".join(e)
+    if l:
+        out["labs"] = " ".join(l)
+    return out
+
+
+def use_split_layout(case_id: str, share: float = 0.3) -> bool:
+    """Stable per-case choice (about 30% of cases)."""
+    import hashlib
+    return int(hashlib.sha256(str(case_id).encode()).hexdigest()[:8], 16) % 1000 < share * 1000

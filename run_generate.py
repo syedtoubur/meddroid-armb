@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 SMOKE = os.environ.get("ARMB_SMOKE", "1") == "1"         # set by the first cell
 N_LIMIT = int(os.environ.get("ARMB_SMOKE_N", "6")) if SMOKE else int(os.environ.get("ARMB_N", "400"))
 TEACHER_REPO = os.environ.get("ARMB_REPO", "unsloth/medgemma-27b-text-it-GGUF")
-TEACHER_FILE = os.environ.get("ARMB_FILE", "medgemma-27b-text-it-Q4_K_M.gguf")
+TEACHER_FILE = os.environ.get("ARMB_FILE", "medgemma-27b-text-it-Q4_K_M.gguf")   # exact name or a pattern like *UD-Q4_K_XL*.gguf
+TAG = os.environ.get("ARMB_TAG", "mg27b")
 NP = int(os.environ.get("ARMB_NP", "6"))                 # parallel slots
 CTX_SLOT = 8192
 TEMP = 0.3
@@ -45,8 +46,20 @@ import requests, llamabin
 llamabin.get()
 
 # ---- teacher GGUF
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, list_repo_files
+import fnmatch
 t = time.time()
+files = list_repo_files(TEACHER_REPO)
+ggufs = sorted(f for f in files if f.endswith(".gguf") and "mmproj" not in f.lower() and fnmatch.fnmatch(os.path.basename(f), TEACHER_FILE))
+print("teacher repo GGUFs matching", TEACHER_FILE, ":", ggufs, flush=True)
+assert ggufs, "no GGUF in the repo matches " + TEACHER_FILE + ": " + str([f for f in files if f.endswith('.gguf')])
+parts = [f for f in ggufs if "-00001-of-" in f] or ggufs[:1]
+if "-00001-of-" in parts[0]:                                   # split GGUF: download every part, load the first
+    stem = parts[0].split("-00001-of-")[0]
+    for f in ggufs:
+        if f.startswith(stem):
+            hf_hub_download(TEACHER_REPO, f, local_dir=f"{TMP}/teacher")
+TEACHER_FILE = parts[0]
 GGUF = hf_hub_download(TEACHER_REPO, TEACHER_FILE, local_dir=f"{TMP}/teacher")
 h = hashlib.sha256()
 with open(GGUF, "rb") as fo:
@@ -56,17 +69,26 @@ print("teacher:", TEACHER, f"({time.time()-t:.0f}s)", flush=True)
 json.dump(TEACHER, open(f"{W}/teacher_info.json", "w"), indent=1)
 
 # ---- server (2 GPUs, layers split evenly)
-srv, complete = llamabin.serve(GGUF, NP, CTX_SLOT, extra=("-ts", "1,1"), log_path=f"{W}/llama_server.log")
+srv, complete = llamabin.serve(GGUF, NP, CTX_SLOT, extra=("-ts", "1,1", "--jinja", "--reasoning-format", "deepseek"),
+                              log_path=f"{W}/llama_server.log")
 print("server up", round(time.time() - T0), "s;", subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv"], capture_output=True, text=True).stdout, flush=True)
 
 TOK = collections.Counter()
+import re as _re
 def llm(messages, max_tokens, temperature):
-    j = complete(armb.gemma(messages), max_tokens, temperature)
+    j = complete.chat(messages, max_tokens, temperature)
     tm = j.get("timings") or {}
-    TOK["prompt"] += tm.get("prompt_n", 0); TOK["gen"] += tm.get("predicted_n", 0); TOK["gen_ms"] += tm.get("predicted_ms", 0)
-    if j.get("truncated") or j.get("stop_type") == "limit":
+    u = j.get("usage") or {}
+    TOK["prompt"] += tm.get("prompt_n", u.get("prompt_tokens", 0)); TOK["gen"] += tm.get("predicted_n", u.get("completion_tokens", 0))
+    TOK["gen_ms"] += tm.get("predicted_ms", 0)
+    ch = (j.get("choices") or [{}])[0]
+    if ch.get("finish_reason") == "length":
         TOK["hit_limit"] += 1
-    return j.get("content", "")
+    msg = ch.get("message") or {}
+    if msg.get("reasoning_content"):
+        TOK["had_thinking"] += 1
+    txt = msg.get("content") or ""
+    return _re.sub(r"<think>.*?</think>|<\|channel\|>.*?<\|message\|>", "", txt, flags=_re.S)
 
 # ---- generate
 lock = threading.Lock()
@@ -96,7 +118,7 @@ ok = [r for r in recs if r["status"] == "ok"]
 with open(f"{W}/train_pairs_armB.jsonl", "w") as fo:
     for r in ok:
         for k in ("dx", "qt"):
-            fo.write(json.dumps({**r[k], "meta": {"scenario": r["scenario"], "source": "armB-medgemma27b"}}, ensure_ascii=False) + "\n")
+            fo.write(json.dumps({**r[k], "meta": {"scenario": r["scenario"], "source": f"armB-{TAG}", "provenance": r.get("provenance"), "layout": r.get("layout")}}, ensure_ascii=False) + "\n")
 why = collections.Counter((r.get("why") or "")[:60] for r in recs if r["status"] != "ok")
 summ = {"records": len(recs), "ok": len(ok), "pass_rate": round(len(ok) / max(1, len(recs)), 3),
         "this_session_cases": n, "this_session_gen_s": round(gen_s), "sec_per_case_wall": round(gen_s / max(1, n), 1),
@@ -104,7 +126,12 @@ summ = {"records": len(recs), "ok": len(ok), "pass_rate": round(len(ok) / max(1,
         "fixes_hist": dict(collections.Counter(r["fixes"] for r in recs)),
         "first_try_ok": sum(r["status"] == "ok" and r["fixes"] == 0 for r in recs),
         "by_scenario": {s: f"{sum(r['status']=='ok' for r in recs if r['scenario']==s)}/{sum(r['scenario']==s for r in recs)}" for s in ("none", "wrong", "right")},
-        "drop_reasons": why.most_common(12), "teacher": TEACHER, "total_s": round(time.time() - T0)}
+        "drop_reasons": why.most_common(12), "teacher": TEACHER, "tag": TAG, "total_s": round(time.time() - T0),
+        "provenance_ok": dict(collections.Counter(r.get("provenance") for r in ok)),
+        "truth_rank_ok": dict(collections.Counter(r.get("truth_rank") for r in ok)),
+        "layout_ok": dict(collections.Counter(r.get("layout") for r in ok)),
+        "unhinted_tried": sum(any(x["step"] == "dx_unhinted" for x in r["log"]) for r in recs),
+        "checked_cases_per_gpu_hour": round(len(ok) / max(1e-9, gen_s / 3600), 1)}
 print("\nSUMMARY_JSON " + json.dumps(summ, ensure_ascii=False), flush=True)
 # problems seen on first attempts (what the teacher gets wrong before fixes)
 first = collections.Counter(p.split(":")[0][:70] for r in recs for x in r["log"] if x["attempt"] == 0 for p in x["problems"])

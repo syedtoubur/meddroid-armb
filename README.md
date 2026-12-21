@@ -24,3 +24,16 @@ Every runner has a smoke mode (`*_SMOKE=1`) that runs the whole path on a few ca
 
 Credits: MedCaseReasoning (zou-lab, MIT); MedGemma (Google, HAI-DEF terms); price table and pipeline ideas from
 `tatsuyanakno/meddroid-step1-build-json-data-v9`; llama.cpp setup from `xiaohuang610/meddroid-v9-grounded-sft-t4`.
+
+## Plan changes after the pitfalls review (21 Dec)
+1. Two-teacher pilot: MedGemma 27B vs MedGemma 2 26B-A4B (choose by checked answers per GPU hour + a read).
+2. Unhinted first: the teacher answers without the key; kept if the confirmed diagnosis is in its top 3 and it passes
+   the checks; otherwise the hinted (STaR-style) path.
+3. Article-only 6-word phrases are blocked in every text field.
+4. Likelihood cap depends on the case: 90 if it already holds a confirming result, else 70.
+5. About 30% of cases use the hidden-case field layout (age, sex, cc, hx, ex, labs).
+6. ICD: a wrong full code is shortened to the teacher's own 3-character category when that matches.
+7. Word limits per field.
+8. The exported GGUF must contain the Gemma chat template.
+9. Decision rule fixed in advance (`compare.py`): top-5 with doctor-like matching, format gate 98%, McNemar test.
+10. Open-model judge on disputed matches (`judge.py`).

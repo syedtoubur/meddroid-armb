@@ -57,4 +57,13 @@ def serve(gguf, n_parallel=1, ctx_per_slot=8192, port=8080, extra=(), log_path="
             "stop": ["<end_of_turn>", "<start_of_turn>"], "cache_prompt": True, "seed": 42, **kw})
         r.raise_for_status()
         return r.json()
+    def chat(messages, max_tokens=1100, temperature=0.2, **kw):
+        """OpenAI-style chat with the chat template stored in the GGUF (works for Gemma 3 and Gemma 4 / MedGemma 2).
+        Thinking is switched off; any thinking text the server separates out is dropped."""
+        r = s.post(f"http://127.0.0.1:{port}/v1/chat/completions", timeout=1800, json={
+            "messages": messages, "max_tokens": max_tokens, "temperature": temperature, "top_k": 40, "top_p": 0.95,
+            "seed": 42, "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False}, **kw})
+        r.raise_for_status()
+        return r.json()
+    complete.chat = chat
     return proc, complete

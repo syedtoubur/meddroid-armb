@@ -147,6 +147,20 @@ else:
     info = {"gguf": dst, "gb": round(size, 3), "sha256": h, "pairs_file": PAIRS, "train_examples": len(ds1), "smoke": SMOKE}
     json.dump(info, open(f"/kaggle/working/gguf_info_{TAG}.json", "w"), indent=1)
     print("GGUF_INFO " + json.dumps(info))
+    # the chat template must be stored inside the GGUF (host rule; the export can drop it)
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "gguf"], check=True)
+        import gguf
+        rd = gguf.GGUFReader(dst)
+        f = rd.fields.get("tokenizer.chat_template")
+        tmpl = bytes(f.parts[f.data[0]]).decode("utf-8", "replace") if f else ""
+        info["chat_template_chars"] = len(tmpl)
+        print("chat template in GGUF:", len(tmpl), "chars;", "start_of_turn" in tmpl)
+        if "start_of_turn" not in tmpl:
+            fail("the Gemma chat template is missing from the GGUF")
+        json.dump(info, open(f"/kaggle/working/gguf_info_{TAG}.json", "w"), indent=1)
+    except Exception as e:
+        fail("could not read the GGUF metadata: " + repr(e)[:300])
     if not 2.0 < size < 3.2:
         fail(f"GGUF size {size:.2f} GB is outside 2.0-3.2 GB (about 2.5 GB expected)")
     # load test: the exported file must open in llama.cpp and answer (catches a broken export at the very end)

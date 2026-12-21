@@ -26,6 +26,6 @@ import armb
 stub = lambda msgs, mt, t: '{"differential":[{"name":"Other","icd10":"R69","likelihood":50,"facts":["f1"],"against":"x","working":false}],"redFlags":[],"facts":[{"id":"f1","text":"x"}]}'
 rec = armb.gen_case(cases[0], stub)
 print("STUB_RECORD", json.dumps(rec)[:1200])
-if rec["status"] != "drop" or rec["calls"] != 3: FAILS.append("stub harness did not behave as expected")
+if rec["status"] != "drop" or not 2 <= rec["calls"] <= 6: FAILS.append("stub harness did not behave as expected")
 print("PRIVILEGED_DX_SAMPLE\n" + armb.privileged_dx(cases[0])[:2000])
 print("PREP RESULT:", "FAILED " + str(FAILS) if FAILS else "OK")
