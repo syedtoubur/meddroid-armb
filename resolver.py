@@ -109,7 +109,12 @@ EXPAND = {"adenoma": ["benign", "neoplasm"], "carcinoma": ["malignant", "neoplas
           "hepatic": ["liver"], "renal": ["kidney"], "pulmonary": ["lung"], "gastric": ["stomach"], "cardiac": ["heart"],
           "cutaneous": ["skin"], "cerebral": ["brain"], "pancreatic": ["pancreas"], "ovarian": ["ovary"], "uterine": ["uterus"],
           "colonic": ["colon"], "esophageal": ["esophagus"], "oesophageal": ["esophagus"], "intestinal": ["intestine"],
-          "haemorrhage": ["hemorrhage"], "anaemia": ["anemia"], "leukaemia": ["leukemia"], "tumoral": ["neoplasm"]}
+          "haemorrhage": ["hemorrhage"], "anaemia": ["anemia"], "leukaemia": ["leukemia"], "tumoral": ["neoplasm"],
+          "enchondroma": ["benign", "neoplasm", "bone"], "chondroma": ["benign", "neoplasm", "bone"], "osteoma": ["benign", "neoplasm", "bone"],
+          "osteochondroma": ["benign", "neoplasm", "bone"], "fibroma": ["benign", "neoplasm"], "lipoma": ["lipomatous", "neoplasm"],
+          "hemangioma": ["hemangioma"], "haemangioma": ["hemangioma"], "schwannoma": ["benign", "neoplasm", "nerve"],
+          "meningioma": ["benign", "neoplasm", "meninges"], "hydatid": ["echinococcus", "echinococcosis"],
+          "echinococcal": ["echinococcus"], "blastoma": ["malignant", "neoplasm"], "lymphangioma": ["lymphangioma"]}
 WSTOP = STOP | {"disease", "disorder", "syndrome", "infection", "related"}
 
 
@@ -150,9 +155,11 @@ def candidates(name: str, k: int = 4, case: str = "") -> list:
     orig = {w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("is", "us", "ss")) else w
             for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) >= 3 and w not in WSTOP}
     score = {}
+    missing = {w for w in orig if w not in inv}           # e.g. 'hydatid': only its synonyms appear in the list
+    full = {x for w in missing for x in EXPAND.get(w, [])}
     for w in q:
         for c in inv.get(w, []):
-            score[c] = score.get(c, 0) + (1.0 if w in orig else 0.5)
+            score[c] = score.get(c, 0) + (1.0 if (w in orig or w in full) else 0.5)
     need = max(1.0, 2 * len(orig) / 3)          # about two thirds of the name's own words
     out = []
     for c in sorted(score, key=lambda c: (-score[c], len(st[c] - q), len(c))):

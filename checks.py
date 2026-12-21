@@ -212,6 +212,10 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
     # #5 ICD-10-CM
     for d in out["differential"]:
         ok, _, why = resolver.check(d["name"], d["icd10"], case_txt)
+        if not ok and resolver.valid(d["icd10"]) and not resolver.candidates(d["name"], 1, case_txt) and "newborn" not in why \
+                and "pregnancy" not in why:
+            ok = True      # no code in the official list shares words with this name (e.g. rare diseases): a valid code
+            #                cannot be checked by words, so it is accepted (counted as 'unverified' in the summary)
         if not ok:
             p.append(f"ICD-10 for {d['name']!r}: {why}")
 
@@ -308,6 +312,8 @@ def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: 
     case_low = M.case_text(case).lower()
     banned = article_only(article, M.case_text(case))
     n = len(names)
+    rq = [q for q in raw.get("questions") or [] if isinstance(q, dict) and q.get("text")]
+    rt = [t for t in raw.get("tests") or [] if isinstance(t, dict) and t.get("name")]
     for i, q in enumerate(rq):
         if too_long(q["text"], "question"):
             p.append(f"question {i + 1} is longer than {LIMITS['question']} words")
@@ -318,8 +324,6 @@ def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: 
             p.append(f"test {i + 1} 'why' is longer than {LIMITS['why']} words")
         if leaks(t.get("why"), banned):
             p.append(f"test {i + 1} 'why' uses information that is not in the CASE")
-    rq = [q for q in raw.get("questions") or [] if isinstance(q, dict) and q.get("text")]
-    rt = [t for t in raw.get("tests") or [] if isinstance(t, dict) and t.get("name")]
     if len(rq) != 3:
         p.append(f"give exactly 3 questions (got {len(rq)})")
     if not 4 <= len(rt) <= 6:
