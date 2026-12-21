@@ -178,7 +178,7 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True) -> 
     for i, x in enumerate(rf):
         if not g.numbers_ok(x):
             p.append(f"red flag {i + 1} has a number not in the case")
-        if CUT_END.search(x) or (len(x.split()) < 4):
+        if (CUT_END.search(x) and not x.rstrip().endswith((".", "!", ")"))) or len(x.split()) < 3:
             p.append(f"red flag {i + 1} is cut off or too short: {x!r}")
         if any(_near_dup(x, rf[j]) for j in range(i)):
             p.append(f"red flag {i + 1} repeats an earlier one")

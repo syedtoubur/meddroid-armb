@@ -4,10 +4,10 @@ import os, sys, json, glob, time, hashlib, subprocess, tarfile, threading, colle
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 SMOKE = os.environ.get("ARMB_SMOKE", "1") == "1"         # set by the first cell
-N_LIMIT = 3 if SMOKE else int(os.environ.get("ARMB_N", "400"))
+N_LIMIT = int(os.environ.get("ARMB_SMOKE_N", "6")) if SMOKE else int(os.environ.get("ARMB_N", "400"))
 TEACHER_REPO = os.environ.get("ARMB_REPO", "unsloth/medgemma-27b-text-it-GGUF")
 TEACHER_FILE = os.environ.get("ARMB_FILE", "medgemma-27b-text-it-Q4_K_M.gguf")
-NP = int(os.environ.get("ARMB_NP", "4"))                 # parallel slots
+NP = int(os.environ.get("ARMB_NP", "6"))                 # parallel slots
 CTX_SLOT = 8192
 TEMP = 0.3
 BUDGET_H = float(os.environ.get("ARMB_BUDGET_H", "11.0"))  # stop starting new cases after this (12 h session limit)

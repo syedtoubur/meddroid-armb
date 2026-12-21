@@ -90,3 +90,69 @@ if __name__ == "__main__":
                  ("Disseminated intravascular coagulation", "D65"), ("Pneumonia", "J18.9"), ("Sarcoidosis", "D86.9"),
                  ("Synovial sarcoma", "C49.9"), ("Hepatic masses", "K76.9")]:
         print(n, c, check(n, c, "A 55-year-old woman"))
+
+
+_INDEX = None
+# word-level expansion for the candidate search: ICD descriptions name tumours by behaviour and site
+EXPAND = {"adenoma": ["benign", "neoplasm"], "carcinoma": ["malignant", "neoplasm"], "cancer": ["malignant", "neoplasm"],
+          "adenocarcinoma": ["malignant", "neoplasm"], "sarcoma": ["malignant", "neoplasm"], "osteosarcoma": ["malignant", "neoplasm", "bone"],
+          "chondrosarcoma": ["malignant", "neoplasm", "bone"], "liposarcoma": ["malignant", "neoplasm", "soft", "tissue"],
+          "tumor": ["neoplasm"], "tumour": ["neoplasm"], "metastasis": ["secondary", "malignant"], "metastatic": ["secondary", "malignant"],
+          "hepatic": ["liver"], "renal": ["kidney"], "pulmonary": ["lung"], "gastric": ["stomach"], "cardiac": ["heart"],
+          "cutaneous": ["skin"], "cerebral": ["brain"], "pancreatic": ["pancreas"], "ovarian": ["ovary"], "uterine": ["uterus"],
+          "colonic": ["colon"], "esophageal": ["esophagus"], "oesophageal": ["esophagus"], "intestinal": ["intestine"],
+          "haemorrhage": ["hemorrhage"], "anaemia": ["anemia"], "leukaemia": ["leukemia"], "tumoral": ["neoplasm"]}
+WSTOP = STOP | {"disease", "disorder", "syndrome", "infection", "related"}
+
+
+def _words(s: str) -> set:
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", str(s).lower()):
+        if len(w) < 3 or w in WSTOP:
+            continue
+        w = w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("is", "us", "ss")) else w
+        out.add(w)
+        out.update(EXPAND.get(w, []))
+    return out
+
+
+def _index():
+    """Inverted index word -> codes over all ICD-10-CM codes (built once, about 98k codes, under 2 s)."""
+    global _INDEX
+    if _INDEX is None:
+        inv, st = {}, {}
+        for c in dict.fromkeys(cm.get_all_codes(with_dots=True)):      # some codes are listed twice (block + category)
+            if not re.match(r"^[A-Z][0-9][0-9A-Z](\.[0-9A-Z]{1,4})?$", c):
+                continue
+            s = _words(cm.get_description(c))
+            st[c] = s
+            for w in s:
+                inv.setdefault(w, []).append(c)
+        _INDEX = (inv, st)
+    return _INDEX
+
+
+def candidates(name: str, k: int = 4, case: str = "") -> list:
+    """Valid ICD-10-CM codes whose official description best matches the name: [(code, description)].
+    Shown to the teacher as options; the teacher still chooses (we never assign a code ourselves)."""
+    inv, st = _index()
+    q = _words(name)
+    if not q:
+        return []
+    orig = {w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("is", "us", "ss")) else w
+            for w in re.findall(r"[a-z0-9]+", name.lower()) if len(w) >= 3 and w not in WSTOP}
+    score = {}
+    for w in q:
+        for c in inv.get(w, []):
+            score[c] = score.get(c, 0) + (1.0 if w in orig else 0.5)
+    need = max(1.0, 2 * len(orig) / 3)          # about two thirds of the name's own words
+    out = []
+    for c in sorted(score, key=lambda c: (-score[c], len(st[c] - q), len(c))):
+        if score[c] < need:
+            break
+        if case and ((c[0] == "P" and not NEWBORN.search(case)) or (c[0] == "O" and not PREG.search(case))):
+            continue
+        out.append((c, cm.get_description(c)))
+        if len(out) >= k:
+            break
+    return out

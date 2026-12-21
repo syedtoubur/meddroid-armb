@@ -13,7 +13,10 @@ from __future__ import annotations
 import json
 import time
 
+import re
+
 import meddroid_eval as M
+import resolver
 from checks import apply_price_table, check_dx, check_qt, roundtrip, DUMMY_QT
 
 FIX_ROUNDS = 2
@@ -30,8 +33,19 @@ def _alts(c: dict) -> str:
     return "\n".join(f"- {a['name']}: {a['quote'] or a['text']}"[:500] for a in c["alternatives"][:8])
 
 
+def icd_hints(names: list, case_txt: str) -> str:
+    """Matching codes from the official ICD-10-CM list (public domain), as options for the writer to choose from."""
+    lines = []
+    for n in dict.fromkeys(x for x in names if x):
+        cands = resolver.candidates(n, 3, case_txt)
+        if cands:
+            lines.append(f"- {n}: " + "; ".join(f"{code} {d}" for code, d in cands))
+    return "\n".join(lines) or "- (no close match found; give your best valid code)"
+
+
 def privileged_dx(c: dict) -> str:
     wd = c.get("wd")
+    hints = icd_hints([c["truth_norm"], wd] + [a["name"] for a in c["alternatives"][:5]], M.case_text(official_case(c)))
     if c["scenario"] == "wrong":
         anch = (f'The doctor\'s working diagnosis "{wd}" is NOT the final diagnosis. Include it with "working": true, set '
                 f'anchoring.supported to false and explain, from case facts, what it fails to explain.')
@@ -54,7 +68,8 @@ RULES FOR YOUR ANSWER
 3. Likelihoods must show honest uncertainty: the case stops before the confirming test, so keep the first at 70 or less, and make them go down.
 4. Other entries must be real alternative diagnoses that could explain the presentation (prefer the clinicians' alternatives above), not findings ("liver masses"), not vague words ("tumor", "infection") and not conditions the history already states the patient has.
 5. Each "against" names one real fact from the CASE that argues against that diagnosis (or the key finding it fails to explain). Never write "consistent with", "supports" or "does not clearly explain".
-6. Give your best ICD-10-CM code for each diagnosis; codes are verified against the official list.
+6. Give a valid ICD-10-CM code for each diagnosis; codes are verified against the official list. Matching codes from that list (pick the one that fits, or another valid code):
+{hints}
 7. Give 1 to 3 red flags, each a complete sentence that tells the doctor what to do (an urgent sign to check, a medicine to stop or a test to avoid).
 8. {anch}
 9. Use fact ids f1, f2, ... in each differential entry's "facts"; at most 12 facts, each a few words copied from the CASE.
@@ -94,7 +109,7 @@ def _compact(obj: dict, keys: list) -> str:
     return json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
 
 
-def _ask(llm, prompt: str, check, max_tokens: int, temp: float, rec: dict, tag: str, post=None):
+def _ask(llm, prompt: str, check, max_tokens: int, temp: float, rec: dict, tag: str, post=None, case_txt: str = ""):
     """One prompt + up to FIX_ROUNDS fixes. Returns (text, problems)."""
     msgs = [{"role": "user", "content": prompt}]
     for attempt in range(FIX_ROUNDS + 1):
@@ -106,10 +121,15 @@ def _ask(llm, prompt: str, check, max_tokens: int, temp: float, rec: dict, tag: 
         txt = json.dumps(obj, ensure_ascii=False) if isinstance(obj, dict) else raw
         probs = check(txt)
         rec["log"].append({"step": tag, "attempt": attempt, "problems": probs[:12]})
+        rec[f"raw_{tag}"] = raw[:4000]                      # latest answer, kept for diagnosis
         if not probs:
             return txt, []
+        extra = ""
+        bad_icd = re.findall(r"^ICD-10 for '(.+?)':", "\n".join(probs), re.M)
+        if bad_icd:
+            extra = "\nValid ICD-10-CM codes from the official list that match those names:\n" + icd_hints(bad_icd, case_txt)
         msgs = msgs[:1] + [{"role": "assistant", "content": raw[:6000]},   # keep only the latest attempt (context size)
-                 {"role": "user", "content": "Your JSON has these problems:\n- " + "\n- ".join(probs[:12]) +
+                 {"role": "user", "content": "Your JSON has these problems:\n- " + "\n- ".join(probs[:12]) + extra +
                   "\nFix every problem and reply with the complete corrected JSON object only."}]
     return None, probs
 
@@ -122,7 +142,7 @@ def gen_case(c: dict, llm, temp: float = 0.3) -> dict:
     text = M.case_text(case)
     try:
         dx_txt, probs = _ask(llm, privileged_dx(c) + M.p_dx(text), lambda t: check_dx(t, case, c["truth_norm"]),
-                             1600, temp, rec, "dx")
+                             1600, temp, rec, "dx", case_txt=text)
         if dx_txt is None:
             rec["why"] = "dx: " + "; ".join(probs[:4]); return _done(rec, t0)
         out, _ = roundtrip(case, dx_txt, DUMMY_QT)
@@ -130,7 +150,7 @@ def gen_case(c: dict, llm, temp: float = 0.3) -> dict:
         dx_list = "\n".join(f"{i}. {n}" for i, n in enumerate(names))
         qt_txt, probs = _ask(llm, privileged_qt(c, names) + M.p_qt(text, dx_list),
                              lambda t: check_qt(t, case, names, c["truth_norm"], dx_txt), 1100, temp, rec, "qt",
-                             post=apply_price_table)
+                             post=apply_price_table, case_txt=text)
         if qt_txt is None:
             rec["why"] = "qt: " + "; ".join(probs[:4]); rec["dx_ok"] = True; return _done(rec, t0)
         full, vprobs = roundtrip(case, dx_txt, qt_txt)
