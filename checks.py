@@ -73,7 +73,7 @@ VAGUE = {"tumor", "tumour", "mass", "masses", "lesion", "lesions", "infection", 
          "malignancy", "inflammation", "nodule", "nodules", "growth", "abnormality", "disease", "disorder", "syndrome",
          "pain", "fever", "swelling", "cyst", "effusion"}
 FILLER = re.compile(r"^\s*does not clearly explain|consistent with|\bsupports?\b|suggestive of|in keeping with", re.I)
-BACKGROUND = re.compile(r"(?:history of|known|underlying|longstanding|long-standing|diagnosed with|treated for|on treatment for|"
+BACKGROUND = re.compile(r"(?:history of|known|underlying|longstanding|long-standing|diagnosed with|treated for|on treatment for|patient with|"
                         r"background of|past medical history|with a history)\W+(?:\w+\W+){0,6}?$", re.I)
 CUT_END = re.compile(r"\b(?:and|or|the|a|an|to|of|with|for|in|on|at|by|if|than|as|is|are|be)\s*$", re.I)
 
@@ -96,9 +96,10 @@ def _is_background(name: str, case_txt: str) -> bool:
 
 
 # ---------------------------------------------------------------- plan changes 3, 4, 6, 7
-CONFIRM = re.compile(r"\b(?:biops|histolog|histopatholog|patholog|cytolog|immunohisto|genetic|sequenc|mutation|variant|karyotyp|"
-                     r"cultures? (?:grew|was positive|were positive|yielded)|grew\b|pcr (?:was )?positive|positive for|"
-                     r"confirm|diagnosed with|consistent with)\w*", re.I)
+CONFIRM = re.compile(r"\b(?:biops(?:y|ies) (?:showed|revealed|demonstrated|confirmed)|histolog|histopatholog|cytolog|immunohisto|"
+                     r"genetic (?:testing|analysis) (?:showed|revealed|identified)|mutation (?:in|of)|karyotyp|"
+                     r"cultures? (?:grew|was positive|were positive|yielded)|pcr (?:was |were )?positive|"
+                     r"pathologic(?:al)? (?:examination|analysis) (?:showed|revealed))", re.I)
 LIMITS = {"against": 25, "red flag": 35, "anchoring": 60, "fact": 12, "why": 30, "question": 30}
 
 
@@ -219,6 +220,16 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
         if not ok:
             p.append(f"ICD-10 for {d['name']!r}: {why}")
 
+    codes = [d["icd10"].upper() for d in out["differential"]]
+    for i, c_ in enumerate(codes):
+        if c_ in codes[:i]:
+            p.append(f"{out['differential'][i]['name']!r} uses the same ICD-10 code {c_} as an earlier entry; give each diagnosis its own code")
+    fsets = [tuple(sorted(d["facts"])) for d in out["differential"]]
+    if len(fsets) >= 3 and len(set(fsets)) == 1:
+        p.append("every diagnosis cites the same facts; cite for each diagnosis the facts that support it")
+    if not case.get("wd") and any(d["working"] for d in out["differential"]):
+        p.append('no working diagnosis was given, so every "working" must be false')
+
     # #6 'against' is a real argument against
     for d in out["differential"]:
         a = d["against"].strip()
@@ -284,7 +295,8 @@ MEASURES = ["creatinine", "potassium", "sodium", "calcium", "glucose", "hemoglob
             "blood pressure", "heart rate", "temperature", "oxygen saturation", "procalcitonin", "amylase", "lipase", "hba1c",
             "triglyceride", "cholesterol", "phosphate", "magnesium", "bnp", "ck ", "creatine kinase", "eosinophil", "lymphocyte",
             "neutrophil", "fibrinogen", "igg4", "ige", "ana", "anca", "complement", "cortisol", "prolactin", "pth",
-            "parathyroid hormone", "vitamin d", "b12", "folate", "psa", "cea", "ca-125", "ca 19-9", "afp", "beta-hcg", "hcg"]
+            "parathyroid hormone", "vitamin d", "b12", "folate", "psa", "cea", "ca-125", "ca 19-9", "afp", "beta-hcg", "hcg",
+            "renin", "plasma renin activity", "aldosterone", "igg4", "anticentromere", "anti-dsdna", "rheumatoid factor"]
 VALUE_NEAR = re.compile(r"\d|elevated|raised|high|low|normal|decreased|increased|negative|positive|undetectable|within", re.I)
 
 
@@ -324,6 +336,12 @@ def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: 
             p.append(f"test {i + 1} 'why' is longer than {LIMITS['why']} words")
         if leaks(t.get("why"), banned):
             p.append(f"test {i + 1} 'why' uses information that is not in the CASE")
+    for i, t in enumerate(rt):
+        if t.get("value") not in ("high", "medium", "low", "depends"):
+            p.append(f"test {i + 1} value must be high, medium, low or depends (got {t.get('value')!r})")
+        m = _known_measure(str(t.get("name")), case_low)
+        if m:
+            p.append(f"test {i + 1} {t.get('name')!r} repeats a result the case already gives ({m}); suggest a new test")
     if len(rq) != 3:
         p.append(f"give exactly 3 questions (got {len(rq)})")
     if not 4 <= len(rt) <= 6:

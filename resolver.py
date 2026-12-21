@@ -110,8 +110,8 @@ EXPAND = {"adenoma": ["benign", "neoplasm"], "carcinoma": ["malignant", "neoplas
           "cutaneous": ["skin"], "cerebral": ["brain"], "pancreatic": ["pancreas"], "ovarian": ["ovary"], "uterine": ["uterus"],
           "colonic": ["colon"], "esophageal": ["esophagus"], "oesophageal": ["esophagus"], "intestinal": ["intestine"],
           "haemorrhage": ["hemorrhage"], "anaemia": ["anemia"], "leukaemia": ["leukemia"], "tumoral": ["neoplasm"],
-          "enchondroma": ["benign", "neoplasm", "bone"], "chondroma": ["benign", "neoplasm", "bone"], "osteoma": ["benign", "neoplasm", "bone"],
-          "osteochondroma": ["benign", "neoplasm", "bone"], "fibroma": ["benign", "neoplasm"], "lipoma": ["lipomatous", "neoplasm"],
+          "enchondroma": ["benign", "neoplasm"], "chondroma": ["benign", "neoplasm"], "osteoma": ["benign", "neoplasm"],
+          "osteochondroma": ["benign", "neoplasm"], "fibroma": ["benign", "neoplasm"], "lipoma": ["lipomatous", "neoplasm"],
           "hemangioma": ["hemangioma"], "haemangioma": ["hemangioma"], "schwannoma": ["benign", "neoplasm", "nerve"],
           "meningioma": ["benign", "neoplasm", "meninges"], "hydatid": ["echinococcus", "echinococcosis"],
           "echinococcal": ["echinococcus"], "blastoma": ["malignant", "neoplasm"], "lymphangioma": ["lymphangioma"]}
