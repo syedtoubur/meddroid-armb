@@ -21,7 +21,7 @@ import re
 
 import pandas as pd
 
-from common import alternatives, keep_row, make_case, normalise_dx
+from common import alternatives, looks_like_diagnosis, keep_row, make_case, normalise_dx
 
 SCEN_W = {"none": 50, "wrong": 35, "right": 15}
 
@@ -65,7 +65,8 @@ def select(df: pd.DataFrame, n: int = 400, seed: int = 42, exclude_ids: set = fr
         s = rng.choices(list(SCEN_W), weights=list(SCEN_W.values()))[0]
         c["scenario"] = s
         if s == "wrong":
-            alt = next((a for a in c["alternatives"] if a["initial"]), c["alternatives"][0])
+            good = [a for a in c["alternatives"] if looks_like_diagnosis(a["name"])] or c["alternatives"]
+            alt = next((a for a in good if a["initial"]), good[0])
             c["wd"] = normalise_dx(alt["name"])
         elif s == "right":
             c["wd"] = c["truth_norm"]

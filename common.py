@@ -47,6 +47,10 @@ def sentence_case(s: str) -> str:
 # eponyms keep their capital after sentence-casing ("Behçet disease", "Hodgkin lymphoma")
 def normalise_dx(s: str) -> str:
     t = re.sub(r"\s+", " ", split_camel(s)).strip().strip(".")
+    long_words = [w for w in t.split() if re.match(r"[A-Za-z]{4,}", w)]
+    title_case = len(long_words) > 1 and all(w[0].isupper() for w in long_words)
+    if not title_case and split_camel(s) == str(s):
+        return t[:1].upper() + t[1:]          # already ordinary text: keep capitals such as eponyms ("Penile Mondor disease")
     t = sentence_case(t)
     # restore capitals of words that were capitalised mid-name in the original and look like proper names
     orig = {w.lower(): w for w in split_camel(s).split() if re.fullmatch(r"[A-Z][a-z]+(?:'s)?", w)}
@@ -104,6 +108,18 @@ NAME_CUT = re.compile(r"\s+(?:was|were|is|are|had been|has been|deemed|initially
                       r"identified|confirmed|favored|favoured|unlikely|less likely|not supported|argued)\b.*$", re.I)
 
 
+LEAD = re.compile(r"^(?:(?:the\s+)?(?:initial\s+)?(?:consideration|exclusion|suspicion|concern|possibility)\s+(?:of|for)\s+(?:an?\s+)?|"
+                  r"considered\s+|consider\s+|possible\s+|probable\s+|suspected\s+|presumed\s+|initially\s+|"
+                  r"(?:a|an|the)\s+diagnosis\s+of\s+)+", re.I)
+FINDING = re.compile(r"^(?:elevated|raised|high|low|normal|negative|positive|abnormal|increased|decreased|mildly|markedly)\b", re.I)
+
+
+def looks_like_diagnosis(name: str) -> bool:
+    """For the injected wrong working diagnosis: a short disease name, not a finding or a list."""
+    return (not FINDING.search(name) and name.count(",") == 0 and " and " not in name and " or " not in name and len(name.split()) <= 7
+            and not re.search(r"\b(?:raising|suggest|showed|revealed|because|due to)\b", name, re.I))
+
+
 def parse_reasoning(reasoning: str) -> list:
     """Numbered list -> [{name, text, quote, initial}]. The name is the part before the dash, cut at the first verb
     phrase ('Neurofibroma was considered due to ...' -> 'Neurofibroma')."""
@@ -112,7 +128,9 @@ def parse_reasoning(reasoning: str) -> list:
         body = re.sub(r"\s+", " ", body).strip()
         head = re.split(r"\s*—\s*|\s+[–-]\s+|:\s", body, maxsplit=1)[0]
         name = NAME_CUT.sub("", head).strip(" .,;")
-        name = re.sub(r"^(?:possible|probable|suspected|presumed)\s+", "", name, flags=re.I)
+        name = LEAD.sub("", name).strip()
+        name = re.sub(r"\s+(?:such|alone|etc)$", "", name, flags=re.I).strip(" .,;")
+        name = name[:1].upper() + name[1:]
         q = QUOTE.search(body)
         if not name or len(name) > 90 or len(name.split()) > 10:
             continue

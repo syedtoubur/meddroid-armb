@@ -46,7 +46,7 @@ print(TAG, "->", GGUF, round(os.path.getsize(GGUF) / 1e9, 2), "GB")
 
 # ---- cases: 300 val cases, filtered like get_data.py, seed 42; + wrong-anchor cases (first N_ANCHOR with >= 1 alternative)
 import pandas as pd
-from common import alternatives, make_case, keep_row, normalise_dx
+from common import alternatives, make_case, keep_row, normalise_dx, looks_like_diagnosis
 VAL = glob.glob("/kaggle/input/**/val.parquet", recursive=True)[0]
 df = pd.read_parquet(VAL)
 rows = [r for r in df.to_dict("records") if keep_row(str(r["case_prompt"]), str(r["final_diagnosis"]))]
@@ -56,7 +56,8 @@ anchor = []
 for r in rows[:300]:
     alts = alternatives(r.get("diagnostic_reasoning"), normalise_dx(r["final_diagnosis"]))
     if alts:
-        alt = next((a for a in alts if a["initial"]), alts[0])
+        good = [a for a in alts if looks_like_diagnosis(a["name"])] or alts
+        alt = next((a for a in good if a["initial"]), good[0])
         anchor.append({"id": str(r["pmcid"]) + "#wrongwd", **make_case(r["case_prompt"]), "wd": normalise_dx(alt["name"]), "truth": r["final_diagnosis"].strip()})
     if len(anchor) >= N_ANCHOR:
         break
