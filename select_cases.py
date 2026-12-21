@@ -50,6 +50,8 @@ def select(df: pd.DataFrame, n: int = 400, seed: int = 42, exclude_ids: set = fr
             stats["dup_diagnosis"] += 1; continue
         if per_j[j] >= cap[j]:
             stats["journal_cap"] += 1; continue
+        if k in re.sub(r"\s+", " ", str(r["case_prompt"])).lower():
+            stats["case_states_diagnosis"] += 1; continue       # the case text already names the answer
         alts = alternatives(r.get("diagnostic_reasoning"), truth)
         if len(alts) < 2:
             stats["lt2_alternatives"] += 1; continue

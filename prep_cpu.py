@@ -5,11 +5,11 @@ FAILS = []
 def find(p): return sorted(glob.glob(f"/kaggle/input/**/{p}", recursive=True))
 data = os.path.dirname(find("train.parquet")[0])
 r = subprocess.run([sys.executable, f"{CODE}/select_cases.py", "--train", f"{data}/train.parquet", "--val", f"{data}/val.parquet",
-                    "--test", f"{data}/test.parquet", "--n", "400", "--out", "/kaggle/working/chunk400.jsonl"], cwd=CODE, capture_output=True, text=True)
+                    "--test", f"{data}/test.parquet", "--n", os.environ.get("PREP_N", "700"), "--out", "/kaggle/working/chunk.jsonl"], cwd=CODE, capture_output=True, text=True)
 print(r.stdout, r.stderr[-3000:])
 if r.returncode: FAILS.append("select_cases failed")
-cases = [json.loads(l) for l in open("/kaggle/working/chunk400.jsonl")]
-if len(cases) != 400: FAILS.append(f"selected {len(cases)} cases, expected 400")
+cases = [json.loads(l) for l in open("/kaggle/working/chunk.jsonl")]
+if len(cases) != int(os.environ.get("PREP_N", "700")): FAILS.append(f"selected {len(cases)} cases")
 for c in random.Random(1).sample(cases, 8):
     print("CASE_SAMPLE", json.dumps({"id": c["id"], "truth": c["truth"], "truth_norm": c["truth_norm"], "scenario": c["scenario"], "wd": c["wd"],
           "alts": [a["name"] for a in c["alternatives"]], "cc": c["cc"][:160], "article_head": c["article"][:100]}, ensure_ascii=False))

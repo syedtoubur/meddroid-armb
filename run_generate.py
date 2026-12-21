@@ -23,10 +23,13 @@ def find(pattern):
 
 # ---- inputs
 import meddroid_eval as M, armb, checks
-chunk_files = find("chunk400.jsonl")
-assert chunk_files, "Attach the W1 notebook output (chunk400.jsonl)."
+chunk_files = find(os.environ.get("ARMB_CHUNK", "chunk.jsonl"))
+assert chunk_files, "Attach the prep notebook output (chunk.jsonl)."
 cases = [json.loads(l) for l in open(chunk_files[0]) if l.strip()]
-print("cases in chunk:", len(cases))
+SHARD, NSHARD = int(os.environ.get("ARMB_SHARD", "0")), int(os.environ.get("ARMB_NSHARD", "1"))
+per = -(-len(cases) // NSHARD)
+cases = cases[SHARD * per:(SHARD + 1) * per]          # contiguous block for this notebook
+print(f"cases in chunk: {len(chunk_files)} file(s); shard {SHARD}/{NSHARD}: {len(cases)} cases", flush=True)
 
 # ---- resume: previous records (attached as input) + this session's file
 REC = f"{W}/armB_records.jsonl"

@@ -68,6 +68,14 @@ NEWBORN = re.compile(r"newborn|neonat|preterm|born at|gestation|\b\d+[- ](?:day|
 PREG = re.compile(r"pregnan|gestation|postpartum|puerper|trimester|gravida|deliver", re.I)
 
 
+ANATOMY = {"cardiac", "heart", "pulmonary", "lung", "hepatic", "liver", "renal", "kidney", "gastric", "stomach", "bone", "skin",
+           "cutaneous", "brain", "cerebral", "spinal", "spine", "colon", "colonic", "intestinal", "intestine", "bowel", "pancreatic",
+           "pancreas", "ovarian", "ovary", "uterine", "uterus", "breast", "thyroid", "adrenal", "neck", "head", "chest",
+           "abdominal", "abdomen", "pelvic", "lower", "upper", "right", "left", "ventricular", "atrial", "aortic", "arterial",
+           "venous", "vein", "artery", "coronary", "esophageal", "esophagus", "biliary", "gallbladder", "nasal", "orbital",
+           "ocular", "eye", "ear", "soft", "tissue", "muscle", "nerve", "joint", "intra", "retroperitoneal", "peritoneal"}
+
+
 def strong_match(name: str, code: str) -> bool:
     """A full code must cover at least half of the name's own words (a synonym/expansion counts): 'Burkitt lymphoma'
     is not accepted for 'Diffuse large B-cell lymphoma' just because both say lymphoma."""
@@ -80,7 +88,11 @@ def strong_match(name: str, code: str) -> bool:
         w1 = w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith(("is", "us", "ss")) else w
         if w1 in d or any(x in d for x in EXPAND.get(w1, [])):
             hit += 1
-    return hit >= max(1, -(-len(own) // 2))
+    disease_hit = any((w in d or any(x in d for x in EXPAND.get(w, []))) and w not in ANATOMY for w in
+                      [x[:-1] if len(x) > 4 and x.endswith("s") and not x.endswith(("is", "us", "ss")) else x for x in own])
+    # half the name's words, and at least one of them must be the disease word, not only the organ
+    # ('cardiac arrest' shares only 'cardiac' with 'cardiac perforation')
+    return hit >= max(1, -(-len(own) // 2)) and (disease_hit or all(w in ANATOMY for w in own))
 
 
 def check(name: str, code: str, case: str = ""):
@@ -160,7 +172,7 @@ def candidates(name: str, k: int = 4, case: str = "") -> list:
     for w in q:
         for c in inv.get(w, []):
             score[c] = score.get(c, 0) + (1.0 if (w in orig or w in full) else 0.5)
-    need = max(1.0, 2 * len(orig) / 3)          # about two thirds of the name's own words
+    need = max(1.0, len(orig) / 2)              # at least half of the name's own words
     out = []
     for c in sorted(score, key=lambda c: (-score[c], len(st[c] - q), len(c))):
         if score[c] < need:

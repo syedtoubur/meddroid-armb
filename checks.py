@@ -33,6 +33,13 @@ def price_for(name: str):
 
 
 # ---------------------------------------------------------------- shared helpers
+REASON_WORDS = {"supported", "support", "supports", "diagnosis", "diagnoses", "working", "findings", "finding", "strongly",
+                "suggest", "suggests", "favor", "favors", "favour", "favours", "presence", "absence", "because", "given", "clinical",
+                "presentation", "likely", "unlikely", "explain", "explains", "account", "fails", "evidence", "rather", "typical",
+                "atypical", "absent", "present", "makes", "more", "less", "would", "could", "other", "options", "combination",
+                "picture", "features", "pattern", "points", "argue", "argues", "against", "lack", "lacks", "however", "although"}
+
+
 class Ground:
     """Is a sentence supported by the case text? (Same rule as mdgen.Ground: numbers must be in the case and
     >= 60% of content words must share a 5-letter stem with the case.)"""
@@ -47,8 +54,8 @@ class Ground:
     def numbers_ok(self, s) -> bool:
         return all(n in self.nums for n in re.findall(r"\d+(?:\.\d+)?", str(s).lower()))
 
-    def overlap(self, s) -> float:
-        ws = [w for w in re.findall(r"[a-z]{4,}", str(s).lower()) if w not in self.STOP]
+    def overlap(self, s, extra_stop=frozenset()) -> float:
+        ws = [w for w in re.findall(r"[a-z]{4,}", str(s).lower()) if w not in self.STOP and w not in extra_stop]
         return 1.0 if not ws else sum(w[:5] in self.stems for w in ws) / len(ws)
 
     def fact_ok(self, s, frac: float = 0.6) -> bool:
@@ -173,6 +180,12 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
     if raw.get("redFlags") and len(out["redFlags"]) != len([x for x in raw["redFlags"] if x]):
         p.append("redFlags contains 'none', an echo of the prompt, or empty items")
     names = [d["name"] for d in out["differential"]]
+    for i, d in enumerate(raw_diff):
+        miss = [k for k in ("name", "icd10", "likelihood", "facts", "against", "working") if k not in d]
+        if miss:
+            p.append(f"differential[{i}] is missing {', '.join(miss)}")
+        elif not isinstance(d.get("likelihood"), (int, float)):
+            p.append(f"differential[{i}] likelihood must be a number")
 
     # #2 grounded facts
     for f in out["facts"]:
@@ -280,6 +293,14 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
             right = truth_rank(truth, [wd]) == 1
             if a["supported"] != right:
                 p.append(f"anchoring.supported must be {str(right).lower()} for the working diagnosis {wd!r}")
+    if not wd and out.get("anchoring") and out["anchoring"]["supported"] is False:
+        p.append("no working diagnosis was given, so anchoring.supported must be true (use the text to say which facts favour the first diagnosis)")
+    for d in out["differential"]:
+        if d["against"].strip() and g.overlap(d["against"], REASON_WORDS | words(d["name"]) | set(d["name"].lower().split())) < 0.5:
+            p.append(f"'against' for {d['name']!r} uses words that are not in the CASE; base it on a CASE fact")
+    dx_words = {w for d in out["differential"] for w in d["name"].lower().split()}
+    if out.get("anchoring") and g.overlap(out["anchoring"]["text"], REASON_WORDS | dx_words) < 0.5:
+        p.append("anchoring text uses words that are not in the CASE; base it on CASE facts")
     if wd and not any(d["working"] for d in out["differential"]):
         p.append(f"the working diagnosis {wd!r} must be in the differential with \"working\": true")
     if truth is not None and re.search(re.escape(normalise_dx(truth).lower()), " ".join(rf).lower()):
@@ -340,7 +361,7 @@ def check_qt(qt_text: str, case: dict, names: list, truth: str | None, dx_text: 
         if t.get("value") not in ("high", "medium", "low", "depends"):
             p.append(f"test {i + 1} value must be high, medium, low or depends (got {t.get('value')!r})")
         m = _known_measure(str(t.get("name")), case_low)
-        if m:
+        if m and not re.search(r"fluid|aspirat|csf|cerebrospinal|urine|urinary|biops|tissue|pleural|ascit|synovial", str(t.get("name")), re.I):
             p.append(f"test {i + 1} {t.get('name')!r} repeats a result the case already gives ({m}); suggest a new test")
     if len(rq) != 3:
         p.append(f"give exactly 3 questions (got {len(rq)})")
