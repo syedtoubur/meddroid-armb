@@ -141,9 +141,10 @@ print("FIRST_ATTEMPT_PROBLEMS " + json.dumps(first.most_common(20)), flush=True)
 if n == 0 and todo: fail("no case was generated")
 if any((r.get("why") or "").startswith("error") for r in recs): fail("a case raised an exception: " + next(r["why"] for r in recs if (r.get("why") or "").startswith("error")))
 if TOK["hit_limit"]: print("WARN: some answers hit max_tokens:", TOK["hit_limit"])
-for r in ok[:1]:
-    print("\nEXAMPLE_OK_RECORD " + json.dumps(r, ensure_ascii=False)[:6000])
-    for k in ("dx", "qt"):
+for r in ok[:3]:
+    print("\nEXAMPLE_OK_RECORD " + json.dumps({k: r.get(k) for k in ("id", "scenario", "truth", "wd", "provenance", "truth_rank", "layout", "calls", "fixes")}, ensure_ascii=False))
+    print("EXAMPLE_OK_DX " + r["dx"]["response"][:5000]); print("EXAMPLE_OK_QT " + r["qt"]["response"][:3000])
+    for k in ("dx",):
         o, pr = checks.roundtrip(armb.official_case(next(c for c in cases if c["id"] == r["id"])), r["dx"]["response"], r["qt"]["response"])
         if pr: fail(f"saved pair does not validate: {pr}")
 for r in [r for r in recs if r["status"] != "ok"][:2]:

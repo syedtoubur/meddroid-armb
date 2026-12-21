@@ -82,7 +82,7 @@ Confirmed final diagnosis: {c['truth_norm']}
 Alternatives the treating clinicians considered, with the reason each was excluded:
 {_alts(c)}
 Excerpt from the published article (results that came after the case below):
-{c['article'][:6000]}
+{c['article'][:2500]}
 
 RULES FOR YOUR ANSWER
 1. Every fact you list must be stated in the CASE below. Never cite results from the article or the excluded-reasons above; use only numbers that appear in the CASE.
@@ -106,7 +106,7 @@ Confirmed final diagnosis: {c['truth_norm']} (number {k} in the differential bel
 Alternatives the treating clinicians considered, with the reason each was excluded:
 {_alts(c)}
 Excerpt from the published article (what was done after the case below):
-{c['article'][:4000]}
+{c['article'][:2500]}
 
 RULES FOR YOUR ANSWER
 1. Exactly 3 yes/no questions (each at most 30 words), each ending with "?", asking for information NOT already in the CASE (never ask for a lab value, measurement or finding the CASE already gives).
