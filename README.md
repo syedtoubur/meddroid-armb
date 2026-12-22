@@ -52,3 +52,10 @@ Credits: MedCaseReasoning (zou-lab, MIT); MedGemma (Google, HAI-DEF terms); pric
   diagnosis that is ranked first changes places with the confirmed one. An outside reviewer can call the same function.
 - **Report (`report.py`)**: kept / repaired / dropped, repeated error types with an example id, share of 5 diagnoses and of "none". The run stops when a limit is
   crossed (checked after 24 answers, then every 40). `report.json` is saved with the output.
+
+## Official ICD data (22 Dec, branch `harness`)
+- `get_icd.py` (Kaggle CPU) downloads the CDC/NCHS ICD-10-CM 2027 files (public domain) and writes `icd10cm_2027.json`: tabular list, alphabetical index, neoplasm
+  table. Attach its notebook to the rewrite run. The data is only used to prepare training data; the submitted model does not use it.
+- `icdlook.py` offers the closest official entries (WHO length, at most one decimal). `rewrite.settle_code` checks every old and new code: kept when the index
+  names it, otherwise the teacher picks an entry, or a 3-character category when no full code fits. The same name gets the same code in the whole data set.
+- An answer is dropped for its code only when not even a category fits the confirmed or working diagnosis.

@@ -178,10 +178,11 @@ TRUTH_MSG = "the most likely diagnosis must be among the first entries"
 
 
 def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, article: str = "", truth_max_rank: int = 1,
-             hide_truth: bool = False, wd_right: bool | None = None, null_anchor: bool = False) -> list:
+             hide_truth: bool = False, wd_right: bool | None = None, null_anchor: bool = False, code_ok: set = frozenset()) -> list:
     """full=True: all checks (training data). Model outputs on val are scored by metrics(), not this.
     article: privileged text whose 6-word phrases must not appear unless the case has them too.
     truth_max_rank: 1 = confirmed diagnosis first (hinted answers); 3 = top 3 is enough (unhinted answers).
+    code_ok: {(name, code)} already settled with the official index and the teacher; the word check is skipped for them.
     null_anchor: without a working diagnosis "anchoring" must be null (host, 4 Dec). The first data set filled it in, and the
     model then argued about working diagnoses nobody gave.
     hide_truth: never name the confirmed diagnosis in a problem message (unhinted path)."""
@@ -255,6 +256,8 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
 
     # #5 ICD-10-CM
     for d in out["differential"]:
+        if (d["name"], d["icd10"]) in code_ok:
+            continue
         ok, _, why = resolver.check(d["name"], d["icd10"], case_txt)
         if not ok and resolver.valid(d["icd10"]) and not resolver.candidates(d["name"], 1, case_txt) and "newborn" not in why \
                 and "pregnancy" not in why:
@@ -265,7 +268,7 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
 
     codes = [d["icd10"].upper() for d in out["differential"]]
     for i, c_ in enumerate(codes):
-        if c_ in codes[:i]:
+        if c_ in codes[:i] and (out["differential"][i]["name"], out["differential"][i]["icd10"]) not in code_ok:
             p.append(f"{out['differential'][i]['name']!r} uses the same ICD-10 code {c_} as an earlier entry; give each diagnosis its own code")
     fsets = [tuple(sorted(d["facts"])) for d in out["differential"]]
     if len(fsets) >= 3 and len(set(fsets)) == 1:

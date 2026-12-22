@@ -56,6 +56,8 @@ def summary(recs: list) -> dict:
         "crashes": sum(r.get("why", "").startswith("error") for r in recs),
         "top_drop_pct": pct(drops.most_common(1)[0][1], len(recs)) if drops else 0.0,
         "questions_left_out": sum(bool(r.get("qt_left_out")) for r in ok),
+        "codes": dict(C(h for r in ok for *_x, h in r.get("codes", []))),
+        "codes_changed": sum(a != b for r in ok for _, a, b, h in r.get("codes", []) if h not in ("official", "kept")),
         "calls_per_answer": round(sum(r["calls"] for r in recs) / max(1, len(recs)), 1),
         "by_kind": {f"{k}/{s}": f"{sum(r['status'] == 'ok' for r in recs if (r['kind'], r['scenario']) == (k, s))}/{sum((r['kind'], r['scenario']) == (k, s) for r in recs)}"
                     for k, s in sorted({(r["kind"], r["scenario"]) for r in recs})},
@@ -82,6 +84,7 @@ def show(s: dict, title: str = "REPORT") -> None:
     print(f"    5 diagnoses {s['five_dx_pct']}% | repeated names {s['repeated_name']} | null rule broken {s['null_rule_broken']} | no red flag {s['no_flag_pct']}% "
           f"(of these after refusals only: {s['none_after_refusals_pct']}% of answers) | calls per answer {s['calls_per_answer']} | crashes {s['crashes']} "
           f"| question pairs left out {s['questions_left_out']}")
+    print(f"    codes (changed {s['codes_changed']}):", s["codes"])
     print("    kept by kind:", s["by_kind"])
     print("    wrong at the end -> repaired:", {k: f"{s['repaired'].get(k, 0)} of {n}" for k, n in s["found_at_end"].items()})
     print("    why answers were dropped:"); [print(f"      {n:4d}  {k}   e.g. {s['examples'][k]}") for k, n in s["drops"]]

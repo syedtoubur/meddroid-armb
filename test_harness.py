@@ -1,6 +1,6 @@
-"""Free CPU test of the rewrite: real kept answers, FAKE teacher (it picks the clinicians' alternatives and copies case
+"""Free CPU test of the rewrite (set ICD_FILE to icd10cm_2027.json): real kept answers, FAKE teacher (it picks the clinicians' alternatives and copies case
 sentences). It tests the code, not medical quality.   python test_harness.py records.json   (records.json: {recs, chunk})"""
-import collections, copy, json, random, re, sys
+import collections, copy, json, random, re, sys, zlib
 
 import checks, metrics, report, resolver, rewrite
 import meddroid_eval as M
@@ -13,7 +13,8 @@ def fake(seed):
 
     def llm(msgs, max_tokens, temp):
         t = msgs[0]["content"]
-        if "PICK ONE" in t: return re.search(r"\n([A-Z][0-9][0-9A-Z][0-9A-Z.]*): ", t).group(1)
+        if "PICK ONE" in t: return "NONE" if zlib.crc32(t.encode()) % 12 == 0 else re.search(r"\n([A-Z][0-9][0-9A-Z][0-9A-Z.]*): ", t).group(1)
+        if "Reply with the 3 characters only" in t: return "Q87" if zlib.crc32(t.encode()) % 2 else "not sure"
         if "Answer YES or NO" in t: return "YES"
         if "Answer (GOOD" in t: return "GOOD"
         if "Answer (VALID" in t: return "VALID"
@@ -57,7 +58,6 @@ def repair_test(j, chunk):
             if k is None: continue
             if what == "against": L[k]["against"] = "Consistent with everything seen on Mars yesterday"
             if what == "code":
-                if not resolver.check(L[k]["name"], L[k]["icd10"])[0] or not resolver.candidates(L[k]["name"], 1): continue
                 L[k]["icd10"] = "S90"
             if what == "entry": L[k]["name"] = "Mass"
             if what == "order":
@@ -71,16 +71,18 @@ def repair_test(j, chunk):
                 continue
             if r["status"] != "ok":
                 n[what, r["why"][:60]] += 1; continue
+            if any(h == "unsettled" for *_x, h in r["codes"]): continue           # the entry was replaced: another path, checked in main
             new = json.loads(r["dx"]["response"])["differential"]; parts = {p["part"] for p in r["repairs"]}
-            if parts != {what}: bad.append(f"{x['key']}: broke {what}, repaired {parts}")
+            if parts != ({what} if what != "code" else set()): bad.append(f"{x['key']}: broke {what}, repaired {parts}")
             byname = {e["name"]: e for e in new}
+            base = {e["name"]: e for e in json.loads(rewrite.rewrite_case(x, fake(i))["dx"]["response"])["differential"]}
             for q, e in enumerate(L):
                 may = {"against": {"against"}, "code": {"icd10"}, "order": {"likelihood"}}.get(what, set()) if (q == k or what == "order") else set()
                 if what == "entry" and q == k:
                     if e["name"] in byname: bad.append(f"{x['key']}: refused entry still there")
                     continue
                 m = byname.get(e["name"])
-                if not m or any(m[f] != e[f] for f in ("icd10", "likelihood", "facts", "against") if f not in may): bad.append(f"{x['key']}: {what} repair touched {e['name']}")
+                if not m or any(m[f] != (base[e["name"]] if f == "icd10" and e["name"] in base else e)[f] for f in ("icd10", "likelihood", "facts", "against") if f not in may): bad.append(f"{x['key']}: {what} repair touched {e['name']}")
             if what == "order" and new[0]["working"]: bad.append(f"{x['key']}: wrong working diagnosis still first")
             if what == "order" and "qt" in r:            # every effect must still belong to the same diagnosis name
                 q0 = json.loads(y["old"]["qt"]["response"])["questions"]; q1 = json.loads(r["qt"]["response"])["questions"]
@@ -108,9 +110,18 @@ def main(path):
         if (o["anchoring"] is None) != (r["scenario"] == "none"): bad.append(f"{r['id']}: harness output anchoring")
         if "qt" in r:
             q = json.loads(r["qt"]["response"]); oldq = json.loads(next(x["old"]["qt"]["response"] for x in jobs if x["key"] == r["id"]))
-            if not r["repeats_removed"] and not {p["part"] for p in r["repairs"]} & {"order", "entry"} and r["qt"]["response"] != next(x["old"]["qt"]["response"] for x in jobs if x["key"] == r["id"]): bad.append(f"{r['id']}: questions changed")
+            if not r["repeats_removed"] and not {p["part"] for p in r["repairs"]} & {"order", "entry", "code"} and r["qt"]["response"] != next(x["old"]["qt"]["response"] for x in jobs if x["key"] == r["id"]): bad.append(f"{r['id']}: questions changed")
             if [x["text"] for x in q["questions"]] != [x["text"] for x in oldq["questions"]] or q["tests"] != oldq["tests"]: bad.append(f"{r['id']}: question text changed")
             if any(int(n) >= len(L) for x in q["questions"] for m in x["effects"].values() for n in m): bad.append(f"{r['id']}: effect points outside the list")
+    book = rewrite.icdlook.book(); per = collections.defaultdict(set)
+    for r in ok:
+        for d in json.loads(r["dx"]["response"])["differential"]:
+            if d["icd10"] not in book.title and not resolver.valid(d["icd10"]): bad.append(f"{r['id']}: {d['icd10']} is not an official code")
+        for n, a, b, how in r["codes"]:
+            if how in ("picked", "category", "own category") and frozenset(rewrite.icdlook.key(n)) not in book.by_site: per[" ".join(rewrite.icdlook.key(n))].add(b)
+            if how == "unsettled" and n in [d["name"] for d in json.loads(r["dx"]["response"])["differential"]]: bad.append(f"{r['id']}: {n} kept without a settled code")
+    n2 = sum(len(v) > 1 for v in per.values()); print("codes: names picked", len(per), "with two different codes", n2)
+    if n2 > 0.03 * len(per): bad.append("one name got different codes")
     for r in out:
         for n in r.get("repeats_removed") or []: gone[(r["id"], n)] += 1
         if r.get("why", "").startswith("error"): bad.append(f"{r['id']}: {r['why']}")

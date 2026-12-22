@@ -9,7 +9,8 @@ NP = 8; W = "/kaggle/working"; TMP = "/kaggle/tmp"; T0 = time.time(); FAILS = []
 SHA = "9744ed7f"      # first digits of the teacher file used for the first data set
 def fail(m): FAILS.append(m); print("FAIL:", m, flush=True)
 def find(p): return sorted(glob.glob(f"/kaggle/input/**/{p}", recursive=True))
-import rewrite, llamabin
+import rewrite, llamabin, icdlook
+print("official ICD entries", len(icdlook.book().docs), flush=True)     # needs meddroid-icd10cm-2027-official-index-cpu as an input
 
 chunk = {c["id"]: c for f in find("chunk.jsonl") for c in (json.loads(l) for l in open(f) if l.strip())}
 recs = {}
@@ -80,6 +81,17 @@ if stopped: fail("stopped to save GPU time: " + "; ".join(stopped))
 elif not SMOKE:
     run_batch(jobs[GATE:])
     if stopped: fail(f"stopped after {len(done)} answers to save GPU time: " + "; ".join(stopped))
+if SMOKE:                 # small test only: how the teacher settles every old code the word check could not confirm (read by hand afterwards)
+    import resolver; todo = {}
+    for i in sorted(recs):
+        if recs[i]["status"] == "ok":
+            for d in json.loads(recs[i]["dx"]["response"])["differential"]:
+                if not resolver.check(d["name"], d["icd10"])[0]: todo.setdefault((d["name"], d["icd10"]), chunk[i])
+    def one_code(x):
+        (n, o), c = x; d = {"name": n, "icd10": o}; r = {"calls": 0, "log": [], "codes": [], "_code_ok": set()}
+        rewrite.settle_code(c, d, c["hx"], llm, r); return r["codes"][-1]
+    with ThreadPoolExecutor(NP) as ex:
+        for x in ex.map(one_code, todo.items()): print("CODE " + json.dumps(x, ensure_ascii=False))
 srv.terminate(); sec = time.time() - t1
 ok = [r for r in done if r["status"] == "ok"]
 with open(f"{W}/train_pairs_armC.jsonl", "w") as fo:

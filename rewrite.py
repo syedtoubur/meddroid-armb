@@ -10,6 +10,8 @@ What changes (approved by Syed, 22 Dec):
   1b            : an old entry that is only a broader/narrower name of a better-ranked one is taken out first.
   3 anchoring   : null when the doctor gave no working diagnosis (host, 4 Dec). Otherwise the verdict follows the scenario; a rejection must rest on a case fact that really argues against the diagnosis.
                   An existing text is kept when it already passes that review.
+  2b codes      : every code, old and new, is checked with the official index; the teacher picks among official entries. When no
+                  full code fits it picks the 3-character category, so a rare disease is never lost because of its code.
   5 repair      : what the final checks (or a reviewer) refuse is repaired one part at a time; everything else stays as it is.
   4 twins       : the same patient with the other kind of working diagnosis (right <-> wrong).
 Licence rule: every new sentence comes from the teacher model. This code only builds prompts, checks and merges.
@@ -22,10 +24,11 @@ import random
 import re
 import time
 
+import icdlook
 import meddroid_eval as M
 import resolver
-from armb import DX_KEYS, _compact, icd_hints, official_case
-from checks import DUMMY_QT, FILLER, Ground, _near_dup, article_only, check_dx, icd_category_fallback, leaks, roundtrip, same_disease
+from armb import DX_KEYS, _compact, official_case
+from checks import DUMMY_QT, FILLER, Ground, _near_dup, article_only, check_dx, leaks, roundtrip, same_disease
 from common import normalise_dx, truth_rank, use_split_layout
 
 ROUNDS = 3          # one answer + 2 fixes per step
@@ -100,6 +103,65 @@ def _facts(resp):
     return "\n".join(f"{f['id']}: {f['text']}" for f in resp["facts"])
 
 
+# ---------------------------------------------------------------- codes
+_PICKS = {}         # one diagnosis name -> one code in the whole data set (same newborn / pregnancy / site situation)
+
+
+def _ask_code(llm, rec, name, cc, opts, what):
+    if not opts:
+        return None
+    rec["calls"] += 1
+    raw = llm([{"role": "user", "content": f"Patient: {cc}\nDiagnosis being considered: \"{name}\"\nWhich {what} is right for this diagnosis?\n"
+                + "\n".join(f"{k}: {t}" for k, t in opts) + "\nPICK ONE: reply with the code only. Reply NONE if every entry is a different condition."}], 12, 0.0)
+    return next((k for k, _ in sorted(opts, key=lambda o: -len(o[0])) if re.search(rf"(?<![\w.]){re.escape(k)}(?![\w.])", raw.upper())), None)
+
+
+def settle_code(c, d, text, llm, rec) -> bool:
+    """Make sure d["icd10"] is an official code for d["name"]. True when it is settled (kept, changed or shortened to a category)."""
+    b, name, old = icdlook.book(), d["name"], str(d.get("icd10") or "").strip().upper()
+    ok = rec["_code_ok"]
+    if (name, old) in ok:
+        return True
+    named = b.named(name, text)
+    if b.allowed(old or "R", text) and resolver.valid(old) and (b.confirmed(name, old, text) or (any(k[:3] == old[:3] for k, _ in named) and resolver.check(name, old, text)[0])):
+        ok.add((name, old)); rec["codes"].append((name, old, old, "official")); return True
+    site = frozenset(icdlook.key(name)) in b.by_site
+    ck = (" ".join(icdlook.key(name)), bool(icdlook.NEWBORN.search(text)), bool(icdlook.PREG.search(text)), c["id"] if site else "")
+    if ck not in _PICKS:
+        cc = c["cc"][:240]; opts = b.options(name, text, 8)
+        s = b.short(old)
+        if s and b.allowed(s, text) and s not in dict(opts):
+            opts.append((s, b.title[s]))
+        new, how = _ask_code(llm, rec, name, cc, opts, "official ICD-10 entry"), "picked"
+        if not new:                                   # no full code: a correct category earns partial credit, a wrong full code less
+            cat = list(dict.fromkeys(k[:3] for k, _ in b.options(name, text, 14) + opts))
+            new, how = _ask_code(llm, rec, name, cc, [(k, b.title[k]) for k in cat], "3-character ICD-10 group"), "category"
+        if not new:
+            rec["calls"] += 1
+            m = re.search(r"\b[A-Z]\d[0-9A-Z]\b", llm([{"role": "user", "content": f"Patient: {cc}\nWhich 3-character ICD-10 category would you use for the diagnosis \"{name}\"? Reply with the 3 characters only."}], 8, 0.0).upper())
+            k = m.group(0) if m else ""
+            if k in b.title and b.allowed(k, text) and _code_fits(llm, rec, {"name": name, "icd10": k}):
+                new, how = k, "own category"
+        _PICKS[ck] = (new, how)
+    new, how = _PICKS[ck]
+    if not new:
+        rec["codes"].append((name, old, "", "unsettled")); return False
+    d["icd10"] = new; ok.add((name, new)); rec["codes"].append((name, old, new, "kept" if new == old else how))
+    return True
+
+
+def recode(c, resp, text, llm, rec, touched) -> None:
+    for d in resp["differential"]:
+        before = d["icd10"]
+        if settle_code(c, d, text, llm, rec) and d["icd10"] != before:
+            touched.setdefault(id(d), set()).add("icd10")
+
+
+def _hints(names, text) -> str:
+    b = icdlook.book()
+    return "\n".join(f"- {n}: " + "; ".join(f"{k} {t}" for k, t in b.options(n, text, 3)) for n in dict.fromkeys(x for x in names if x)) or "- (no close match; give your best code)"
+
+
 # ---------------------------------------------------------------- 1 lists
 def _protected(c, d) -> bool:
     """The working and the confirmed diagnosis always stay in the list."""
@@ -165,8 +227,8 @@ Add exactly {k} more possible diagnoses that a careful doctor would still want t
 3. "likelihood" is an honest number from 1 to {top}, going down from entry to entry.
 4. "facts": ids of the facts below that speak for this diagnosis (at least one).
 5. "against": at most 25 words, in your own words; one real fact from the CASE that argues against it, or the key finding it fails to explain. Use the words and numbers of the CASE for that fact. Never "consistent with", "supports" or "does not clearly explain".
-6. A valid ICD-10-CM code, different for each diagnosis. If unsure of the full code, give the 3-character category. Codes from the official list for some candidates:
-{icd_hints(hint_names, text)}
+6. A valid ICD-10-CM code, different for each diagnosis. If unsure of the full code, give the 3-character category. Closest official entries for some candidates:
+{_hints(hint_names, text)}
 
 FACTS
 {_facts(resp)}
@@ -199,18 +261,18 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 why = "'against' repeats a phrase that is not in the CASE; write it in your own words from the CASE"
             else:
                 e = _entry(d); e["likelihood"] = min(e["likelihood"], int(min(x["likelihood"] for x in have)))
-                icd_category_fallback({"differential": [e]}, text)
-                if not resolver.check(e["name"], e["icd10"], text)[0]:       # deterministic lookup in the public ICD-10-CM list, like the price table
-                    hit = next((code for code, _ in resolver.candidates(e["name"], 4, text) if resolver.check(e["name"], code, text)[0]), None)
-                    e["icd10"] = hit or e["icd10"]
+                if not M.ICD10.match(e["icd10"]):
+                    e["icd10"] = "R69"                            # not even a code: a placeholder until it is settled
+                rec["_code_ok"].add((e["name"], e["icd10"]))      # the code is settled below, after the medical checks
                 trial = copy.deepcopy(resp); trial["differential"] = have + [e]
-                old = set(_problems(c, resp, text, article))
-                bad = [x for x in _problems(c, trial, text, article) if x not in old and "working diagnosis" not in x and "anchoring" not in x and "red flag" not in x]
+                old = set(_problems(c, resp, text, article, rec))
+                bad = [x for x in _problems(c, trial, text, article, rec) if x not in old and "working diagnosis" not in x and "anchoring" not in x and "red flag" not in x]
                 if bad:
                     why = "; ".join(bad[:2])
-                elif not resolver.check(e["name"], e["icd10"], text)[0] and not _code_fits(llm, rec, e):
-                    why = f"code {e['icd10']} means {resolver.desc(e['icd10'])!r}, which is a different condition"
-                else:
+                rec["_code_ok"].discard((e["name"], e["icd10"]))
+                if not why and not settle_code(c, e, text, llm, rec):
+                    why = "no official ICD-10 category fits this name; name the disease more precisely or choose another"
+                if not why:
                     have.append(e); took.append(e["name"]); must = None
             if why:
                 refused.append((d["name"], why))
@@ -223,7 +285,7 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
 
 def _code_fits(llm, rec, e):
     rec["calls"] += 1
-    raw = llm([{"role": "user", "content": f"ICD-10 code {e['icd10']} means: {resolver.desc(e['icd10'])}.\nCould this code, or its general group, be used for the diagnosis \"{e['name']}\"? Answer YES or NO."}], 8, 0.0)
+    raw = llm([{"role": "user", "content": f"ICD-10 code {e['icd10']} means: {icdlook.book().title.get(e['icd10'], resolver.desc(e['icd10']))}.\nCould this code, or its general group, be used for the diagnosis \"{e['name']}\"? Answer YES or NO."}], 8, 0.0)
     return raw.strip().upper().startswith("YES")
 
 
@@ -232,9 +294,9 @@ def _entry(d):
             "against": d["against"].strip(), "working": False}
 
 
-def _problems(c, resp, text, article):
+def _problems(c, resp, text, article, rec):
     return check_dx(json.dumps(resp, ensure_ascii=False), official_case(c), c["truth_norm"], article=article, truth_max_rank=3,
-                    wd_right={"right": True, "wrong": False}.get(c["scenario"]), null_anchor=True)
+                    wd_right={"right": True, "wrong": False}.get(c["scenario"]), null_anchor=True, code_ok=rec["_code_ok"])
 
 
 # ---------------------------------------------------------------- 2 red flags
@@ -418,7 +480,7 @@ Reply with JSON only: {{"case_fact":"words copied from the CASE","text":"1-2 sen
         if leaks(t, banned):
             p.append("text uses information that is not in the CASE")
         trial = copy.deepcopy(resp); trial["anchoring"] = {"supported": want, "text": t}
-        p += [x for x in _problems(c, trial, text, article) if x.startswith("anchoring")]
+        p += [x for x in _problems(c, trial, text, article, rec) if x.startswith("anchoring")]
         if not p:
             v = review(llm, rec, text, item(t), spec)
             if v == "WRONG" or (v == "WEAK" and not want):
@@ -462,22 +524,8 @@ Reply with JSON only: {{"against":"one sentence"}}"""
     def check(o):
         t = str(o.get("against") or "").strip()
         trial = copy.deepcopy(resp); trial["differential"][resp["differential"].index(e)]["against"] = t
-        return [x for x in _problems(c, trial, text, article) if classify(x) == ("against", e["name"])] if t else ["against is empty"]
+        return [x for x in _problems(c, trial, text, article, rec) if classify(x) == ("against", e["name"])] if t else ["against is empty"]
     e["against"] = _step(llm, prompt, check, 200, rec, "repair-against")["against"].strip()
-
-
-def _fix_code(resp, e, text, llm, rec):
-    """The teacher picks from the closest official entries (it never types a code). No fit -> the answer is dropped."""
-    used = {d["icd10"] for d in resp["differential"] if d is not e}
-    opts = [(k, t) for k, t in resolver.candidates(e["name"], 8, text) if k not in used]
-    rec["calls"] += 1
-    raw = llm([{"role": "user", "content": f"Which official ICD-10 entry is right for the diagnosis \"{e['name']}\"?\n" + "\n".join(f"{k}: {t}" for k, t in opts)
-                + "\nPICK ONE: reply with the code only, or NONE if no entry fits."}], 12, 0.0) if opts else "NONE"
-    hit = next((k for k, _ in sorted(opts, key=lambda o: -len(o[0])) if re.search(rf"(?<![\w.]){re.escape(k)}(?![\w.])", raw.upper())), None)
-    rec["log"].append({"step": "repair-code", "item": e["name"], "verdict": hit or "NONE"})
-    if not hit:
-        raise ValueError(f"code: no official entry fits {e['name']!r}")
-    e["icd10"] = hit
 
 
 def repair(c, resp, qt, issues, text, article, llm, rec, touched) -> None:
@@ -494,7 +542,12 @@ def repair(c, resp, qt, issues, text, article, llm, rec, touched) -> None:
         if part == "against" and e:
             _fix_against(c, resp, e, why, text, article, llm, rec); touched.setdefault(id(e), set()).add("against")
         elif part == "code" and e:
-            _fix_code(resp, e, text, llm, rec); touched.setdefault(id(e), set()).add("icd10")
+            rec["_code_ok"].discard((e["name"], e["icd10"]))
+            if not settle_code(c, e, text, llm, rec):
+                if _protected(c, e):
+                    raise ValueError(f"code: no official category fits {target!r}")
+                i = diff.index(e); diff.pop(i); _renumber(qt, lambda n, i=i: None if n == i else n - (n > i)); gone.add(target)
+            touched.setdefault(id(e), set()).add("icd10")
         elif part == "entry" and e:
             if _protected(c, e):
                 raise ValueError(f"entry: {target!r} cannot be taken out: {why[0]}")
@@ -528,9 +581,9 @@ def repair(c, resp, qt, issues, text, article, llm, rec, touched) -> None:
 
 
 # ---------------------------------------------------------------- one case
-def _final(c, job, resp, qt, r, case, text, article, orig, touched):
+def _final(c, job, resp, qt, r, case, text, article, orig, touched, rec):
     """All checks on the complete answer. Returns (problems, training pairs)."""
-    probs = [x for x in _problems(c, resp, text, article) if not (resp["redFlags"] == ["none"] and re.search("red ?flag", x, re.I))]
+    probs = [x for x in _problems(c, resp, text, article, rec) if not (resp["redFlags"] == ["none"] and re.search("red ?flag", x, re.I))]
     diff, wd, pair = resp["differential"], c.get("wd"), {}
     if len(diff) < N_DX - 1:
         probs.append(f"{len(diff)} diagnoses instead of {N_DX}")
@@ -538,6 +591,7 @@ def _final(c, job, resp, qt, r, case, text, article, orig, touched):
         probs.append("exactly one entry must be the working diagnosis" if wd else "no entry may be the working diagnosis")
     if c["scenario"] == "wrong" and diff[0]["working"]:
         probs.append("the wrong working diagnosis is the first entry")
+    probs += [f"ICD-10 for {d['name']!r}: no official entry or category was found" for d in diff if (d["name"], d["icd10"]) not in rec["_code_ok"]]
     probs += [f"{diff[i]['name']!r} repeats another entry" for i in _repeats(c, diff)]
     dx = _compact(resp, DX_KEYS)
     pair["dx"] = {"id": c["id"], "kind": "dx", "prompt": M.p_dx(text), "response": dx}
@@ -561,7 +615,7 @@ def rewrite_case(job: dict, llm) -> dict:
     t0 = time.time()
     c, r = job["case"], job["old"]
     rec = {"id": job["key"], "kind": job["kind"], "scenario": c["scenario"], "truth": c["truth_norm"], "wd": c.get("wd"), "wd_dropped": job["wd_dropped"],
-           "status": "drop", "calls": 0, "log": [], "repairs": [], "provenance": r.get("provenance"), "layout": "split" if use_split_layout(c["id"]) else "plain"}
+           "status": "drop", "calls": 0, "log": [], "repairs": [], "codes": [], "_code_ok": set(), "provenance": r.get("provenance"), "layout": "split" if use_split_layout(c["id"]) else "plain"}
     try:
         case = official_case(c); text = M.case_text(case); article = c.get("article", "")
         resp = json.loads(r["dx"]["response"]); old = copy.deepcopy(resp)
@@ -577,6 +631,7 @@ def rewrite_case(job: dict, llm) -> dict:
         qt = json.loads(r["qt"]["response"]) if job["kind"] == "original" else None
         rec["repeats_removed"] = drop_repeats(c, resp, qt)
         orig, touched = [(copy.deepcopy(d), d) for d in resp["differential"]], {}
+        recode(c, resp, text, llm, rec, touched)
         must = wd if wd and not any(d["working"] for d in resp["differential"]) else None
         extend(c, resp, text, article, llm, rec, must)
         if must:
@@ -585,7 +640,7 @@ def rewrite_case(job: dict, llm) -> dict:
         anchoring(c, resp, text, article, llm, rec)
         flags(c, resp, text, article, llm, rec)
         for k in range(REPAIRS + 1):
-            probs, pair = _final(c, job, resp, qt, r, case, text, article, orig, touched)
+            probs, pair = _final(c, job, resp, qt, r, case, text, article, orig, touched, rec)
             if not probs or k == REPAIRS:
                 break
             rec["log"].append({"step": "final", "attempt": k, "problems": probs[:8]})
@@ -605,5 +660,6 @@ def rewrite_case(job: dict, llm) -> dict:
         rec["why"] = f"error: {e!r}"[:400]
     if rec["status"] != "ok":
         rec.pop("qt", None)
+    rec.pop("_code_ok", None)
     rec["seconds"] = round(time.time() - t0, 1)
     return rec
