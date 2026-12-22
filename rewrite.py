@@ -663,3 +663,42 @@ def rewrite_case(job: dict, llm) -> dict:
     rec.pop("_code_ok", None)
     rec["seconds"] = round(time.time() - t0, 1)
     return rec
+
+
+# ---------------------------------------------------------------- after the independent review
+def revise(job: dict, rec: dict, issues: list, llm) -> dict:
+    """The teacher repairs only what the reviewer refused; then all final checks run again. Changes rec in place."""
+    return _again(job, rec, lambda *a: repair(*a[:3], issues, *a[3:]), llm, "reviewer")
+
+
+def drop_flags(job: dict, rec: dict, numbers: list) -> dict:
+    """Take out red flags that were refused twice (no new text is written)."""
+    def go(c, resp, qt, text, article, llm, rec, touched):
+        rec["flag_detail"] = [x for i, x in enumerate(rec["flag_detail"]) if i not in numbers]
+        resp["redFlags"] = [x["text"].strip() for x in rec["flag_detail"]] or ["none"]
+        rec["none_after_refusals"] = not rec["flag_detail"]
+    return _again(job, rec, go, None, "flags taken out")
+
+
+def _again(job, rec, change, llm, tag):
+    c, t0 = job["case"], time.time()
+    case = official_case(c); text = M.case_text(case); article = c.get("article", "")
+    resp = copy.deepcopy(rec["new"]); has = "qt" in rec
+    r = {"qt": {"response": rec["qt"]["response"]}} if has else None
+    j = {"kind": "original" if has else "twin"}
+    qt = json.loads(rec["qt"]["response"]) if has else None
+    rec["_code_ok"] = {(d["name"], d["icd10"]) for d in resp["differential"]}
+    orig, touched = [(copy.deepcopy(d), d) for d in resp["differential"]], {}
+    try:
+        change(c, resp, qt, text, article, llm, rec, touched)
+        probs, pair = _final(c, j, resp, qt, r, case, text, article, orig, touched, rec)
+        if probs:
+            raise ValueError("; ".join(probs[:3]))
+        rec["new"] = resp; rec.update(pair)
+    except ValueError as e:
+        rec.update(status="drop", why=f"{tag}: {e}"[:400]); rec.pop("qt", None); rec.pop("dx", None)
+    except Exception as e:  # noqa: BLE001
+        rec.update(status="drop", why=f"error: {e!r}"[:400]); rec.pop("qt", None); rec.pop("dx", None)
+    rec.pop("_code_ok", None)
+    rec["seconds"] = round(rec.get("seconds", 0) + time.time() - t0, 1)
+    return rec

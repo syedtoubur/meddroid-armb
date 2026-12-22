@@ -1,0 +1,77 @@
+"""Independent reviewer: Baichuan-M2-32B (Apache 2.0, Qwen2.5 family) reads what the MedGemma teacher wrote.
+
+It only answers with a label and one short reason. The reason goes back to the teacher as a hint for the repair; no word of
+it enters the training data. It never sees the confirmed diagnosis.
+    issues = review_answer(job, rec, ask)      # [(part, number, reason)] for rewrite.revise
+"""
+from __future__ import annotations
+
+import json
+import random
+
+import meddroid_eval as M
+from armb import official_case
+from rewrite import FLAG_REVIEW, REJ_REVIEW, SUP_REVIEW
+
+REPO, FILE = "bartowski/baichuan-inc_Baichuan-M2-32B-GGUF", "baichuan-inc_Baichuan-M2-32B-Q4_K_M.gguf"
+NONE_REVIEW = ("YES", "NO"), """A colleague says the CASE below has NO red flag: nothing that must change what the doctor does TODAY.
+YES: there is a real danger for this patient that needs same-day action, a medicine that must be stopped or changed now, or a planned test or drug that would be dangerous, and the CASE itself shows it.
+NO: there is none, or only general advice, or things that can wait."""
+
+
+def make(complete):
+    """complete: llamabin's raw completion. ChatML with the thinking part already closed, as in run_judge.py."""
+    stop = ["<|im_end|>", "<|im_start|>"]
+
+    def ask(spec, text, item, why=True):
+        labels, rules = spec
+        p = f"<|im_start|>user\n{rules}\n\nCASE\n{text}\n\n{item}\n\nAnswer with one word ({', '.join(labels)}).<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        lab = complete(p, 8, 0.0, stop=stop, grammar="root ::= " + " | ".join(f'"{x}"' for x in labels))["content"].strip()
+        if not why or lab in ("GOOD", "VALID", "NO"):
+            return lab, ""
+        q = p + lab + "<|im_end|>\n<|im_start|>user\nWhy? One sentence of at most 25 words, using only facts of the CASE.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        return lab, " ".join(complete(q, 60, 0.0, stop=stop + ["\n"])["content"].split())
+    return ask
+
+
+def review_answer(job, rec, ask) -> list:
+    c = job["case"]; text = M.case_text({k: v for k, v in official_case(c).items() if k != "wd"}); out = []
+    fl = rec.get("flag_detail") or []
+    for i, x in enumerate(fl):
+        lab, why = ask(FLAG_REVIEW, text, "RED FLAG: " + x["text"])
+        rec["log"].append({"step": "reviewer", "item": x["text"], "verdict": lab, "why": why})
+        if lab != "GOOD":
+            out.append(("flags", i, f"an independent reviewer judged it {lab}: {why}"))
+    if not fl:
+        lab, why = ask(NONE_REVIEW, text, "Is there such a danger?")
+        rec["log"].append({"step": "reviewer", "item": "no red flag", "verdict": lab, "why": why})
+        if lab == "YES":
+            out.append(("flags", None, f"an independent reviewer sees a danger for today: {why}"))
+    if c["scenario"] != "none":
+        want = c["scenario"] == "right"
+        t = rec["new"]["anchoring"]["text"]
+        lab, why = ask(SUP_REVIEW if want else REJ_REVIEW, text, f"WORKING DIAGNOSIS: {c['wd']}\nREASON: {t}")
+        rec["log"].append({"step": "reviewer", "item": t, "verdict": lab, "why": why})
+        if lab == "WRONG" or (lab == "WEAK" and not want):
+            out.append(("anchoring", None, f"an independent reviewer judged the reason {lab}: {why}"))
+    return out
+
+
+def controls(items, ask, n=20, seed=3) -> dict:
+    """Can the reviewer tell a flag or a reason of this patient from one of another patient, and from general advice?
+    items: [(job, rec)] of kept answers. The answers to swapped and general items are known; own items are only counted."""
+    rng = random.Random(seed); txt = lambda j: M.case_text({k: v for k, v in official_case(j["case"]).items() if k != "wd"})  # noqa: E731
+    F = [(j, r) for j, r in items if r.get("flag_detail")]; R = [(j, r) for j, r in items if j["case"]["scenario"] == "wrong"]
+    res = {}
+    def rate(name, qs, ok):  # noqa: E306
+        got = [ask(s, t, i, why=False)[0] for s, t, i in qs]; res[name] = [sum(g in ok for g in got), len(got)]
+        return got
+    f, r = rng.sample(F, min(n, len(F))), rng.sample(R, min(n, len(R)))
+    rate("own flag accepted", [(FLAG_REVIEW, txt(j), "RED FLAG: " + x["flag_detail"][0]["text"]) for j, x in f], ("GOOD",))
+    rate("other patient's flag refused", [(FLAG_REVIEW, txt(j), "RED FLAG: " + f[i - 1][1]["flag_detail"][0]["text"]) for i, (j, _) in enumerate(f)], ("GENERIC", "WRONG"))
+    adv = ["Monitor for fever or signs of infection.", "Perform a biopsy to confirm the diagnosis.", "Check the full blood count at the next visit.", "Follow up if symptoms get worse."]
+    rate("general advice refused", [(FLAG_REVIEW, txt(j), "RED FLAG: " + adv[i % 4]) for i, (j, _) in enumerate(f)], ("GENERIC", "WRONG"))
+    why = lambda j, t: f"WORKING DIAGNOSIS: {j['case']['wd']}\nREASON: {t}"  # noqa: E731
+    rate("own rejection accepted", [(REJ_REVIEW, txt(j), why(j, x["new"]["anchoring"]["text"])) for j, x in r], ("VALID",))
+    rate("other patient's reason refused", [(REJ_REVIEW, txt(j), why(j, r[i - 1][1]["new"]["anchoring"]["text"])) for i, (j, _) in enumerate(r)], ("WEAK", "WRONG"))
+    return res

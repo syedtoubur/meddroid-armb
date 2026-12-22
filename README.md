@@ -59,3 +59,8 @@ Credits: MedCaseReasoning (zou-lab, MIT); MedGemma (Google, HAI-DEF terms); pric
 - `icdlook.py` offers the closest official entries (WHO length, at most one decimal). `rewrite.settle_code` checks every old and new code: kept when the index
   names it, otherwise the teacher picks an entry, or a 3-character category when no full code fits. The same name gets the same code in the whole data set.
 - An answer is dropped for its code only when not even a category fits the confirmed or working diagnosis.
+
+## Harness step 3 (22 Dec, branch `harness`): independent reviewer
+`reviewer.py`: Baichuan-M2-32B judges every red flag, every "none" and every reason about a working diagnosis, without seeing the confirmed diagnosis. The two models
+take turns on T4 x2: teacher writes, reviewer refuses with a reason, teacher repairs only that part, reviewer reads again. Refused twice: a red flag is taken out,
+anything else drops the answer. Before it is trusted it must refuse flags and reasons that belong to other patients (`REVIEWER CONTROLS`, at least 80%).
