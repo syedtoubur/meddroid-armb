@@ -9,7 +9,10 @@ CODE = os.environ.get("CODE", "/kaggle/working/code"); sys.path.insert(0, CODE)
 SMOKE = os.environ.get("EVAL_SMOKE", "1") == "1"
 TAG = os.environ["EVAL_TAG"]
 N_VAL, N_ANCHOR = (5, 3) if SMOKE else (300, 60)
-W = "/kaggle/working"
+# Folders: Kaggle defaults; Colab sets EVAL_INPUT (data in Drive), EVAL_WORK (results in Drive), EVAL_TMP (local disk)
+INP = os.environ.get("EVAL_INPUT", "/kaggle/input")
+W = os.environ.get("EVAL_WORK", "/kaggle/working")
+TMP = os.environ.get("EVAL_TMP", "/kaggle/tmp")
 FAILS = []
 def fail(m):
     FAILS.append(m); print("FAIL:", m, flush=True)
@@ -37,17 +40,17 @@ pip("simple-icd-10-cm==1.5.0")
 # ---- model
 from huggingface_hub import hf_hub_download
 if os.environ.get("EVAL_GLOB"):
-    hits = sorted(glob.glob(f"/kaggle/input/**/{os.environ['EVAL_GLOB']}", recursive=True))
+    hits = sorted(glob.glob(f"{INP}/**/{os.environ['EVAL_GLOB']}", recursive=True))
     assert hits, "GGUF not found in inputs: " + os.environ["EVAL_GLOB"]
     GGUF = hits[0]
 else:
-    GGUF = hf_hub_download(os.environ["EVAL_REPO"], os.environ["EVAL_FILE"], local_dir="/kaggle/tmp/models")
+    GGUF = hf_hub_download(os.environ["EVAL_REPO"], os.environ["EVAL_FILE"], local_dir=f"{TMP}/models")
 print(TAG, "->", GGUF, round(os.path.getsize(GGUF) / 1e9, 2), "GB")
 
 # ---- cases: 300 val cases, filtered like get_data.py, seed 42; + wrong-anchor cases (first N_ANCHOR with >= 1 alternative)
 import pandas as pd
 from common import alternatives, make_case, keep_row, normalise_dx, looks_like_diagnosis
-VAL = glob.glob("/kaggle/input/**/val.parquet", recursive=True)[0]
+VAL = glob.glob(f"{INP}/**/val.parquet", recursive=True)[0]
 df = pd.read_parquet(VAL)
 rows = [r for r in df.to_dict("records") if keep_row(str(r["case_prompt"]), str(r["final_diagnosis"]))]
 random.Random(42).shuffle(rows)
@@ -93,7 +96,7 @@ with open(path, "a") as f:
 ''')
 n_gpu = max(1, len([l for l in sh("nvidia-smi", "-L").stdout.splitlines() if l.startswith("GPU")]))
 out = f"{W}/eval_{TAG}"; os.makedirs(out, exist_ok=True)
-for f in glob.glob(f"/kaggle/input/**/eval_{TAG}/shard*.jsonl", recursive=True):   # resume from an attached earlier run
+for f in glob.glob(f"{INP}/**/eval_{TAG}/shard*.jsonl", recursive=True):   # resume from an attached earlier run
     dst = f"{out}/{os.path.basename(f)}"
     if not os.path.exists(dst):
         open(dst, "w").write(open(f).read())
