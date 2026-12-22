@@ -21,11 +21,12 @@ import re
 import time
 
 import meddroid_eval as M
-from armb import DX_KEYS, QT_KEYS, _alts, _compact, icd_hints, official_case
+from armb import DX_KEYS, _compact, icd_hints, official_case
 from checks import DUMMY_QT, FILLER, Ground, _near_dup, article_only, check_dx, icd_category_fallback, leaks, roundtrip
 from common import normalise_dx, truth_rank, use_split_layout, words
 
 ROUNDS = 3          # one answer + 2 fixes per step
+LIST_ROUNDS = 5     # good new entries are kept, only the missing ones are asked for again
 N_DX = 5
 
 
@@ -87,8 +88,7 @@ def _step(llm, prompt, check, max_tokens, rec, tag, temp=0.3):
 def _priv(c):
     return f"""PRIVILEGED INFORMATION FOR THE WRITER (the doctor never sees this; never mention it, never quote it)
 Confirmed final diagnosis: {c['truth_norm']}
-Alternatives the treating clinicians considered:
-{_alts(c)}
+Alternatives the treating clinicians considered: {"; ".join(a["name"] for a in c["alternatives"][:6])}
 """
 
 
@@ -101,27 +101,32 @@ def extend(c, resp, text, article, llm, rec, must=None):
     have = resp["differential"]
     if must and len(have) >= N_DX:                       # make room for the working diagnosis: the last entry goes
         have.pop()
-    k = N_DX - len(have)
-    if k <= 0:
-        return
-    top = int(min(d["likelihood"] for d in have))
-    g, banned = Ground(text), article_only(article, text)
-    ids = {f["id"] for f in resp["facts"]}
-    alt = [a["name"] for a in c["alternatives"][:6] if not any(_near_dup(a["name"], d["name"]) for d in have)]
-    first = f'The first new entry must be "{must}" (the doctor\'s working diagnosis).\n' if must else ""
-    prompt = f"""{_priv(c)}
+    g_ids = {f["id"] for f in resp["facts"]}
+    banned = article_only(article, text)
+    refused = []
+    for attempt in range(LIST_ROUNDS):
+        k = N_DX - len(have)
+        if k <= 0:
+            return
+        top = int(min(d["likelihood"] for d in have))
+        alt = [a["name"] for a in c["alternatives"][:6] if not any(_near_dup(a["name"], d["name"]) for d in have)]
+        hint_names = ([must] if must else []) + [n for n, _ in refused[-3:]] + alt[:5]
+        first = f'The first new entry must be "{must}" (the doctor\'s working diagnosis).\n' if must else ""
+        ref = ("\nThese earlier suggestions were refused; correct the problem or choose another diagnosis:\n"
+               + "\n".join(f"- {n}: {w}" for n, w in refused[-4:]) + "\n") if refused else ""
+        prompt = f"""{_priv(c)}
 A colleague wrote this list of possible diagnoses for the CASE below:
 {chr(10).join(f"{i+1}. {d['name']} ({d['likelihood']}%)" for i, d in enumerate(have))}
 
 Add exactly {k} more possible diagnoses that a careful doctor would still want to keep in mind for this patient.
-{first}RULES
+{first}{ref}RULES
 1. Real, specific diseases that could explain this presentation. Prefer the clinicians' alternatives when they fit. Never a finding, a test, a vague word ("tumor", "infection") or a condition the history already states.
 2. Different from every entry above and from each other; not a broader or narrower name of the same disease.
 3. "likelihood" is an honest number from 1 to {top}, going down from entry to entry.
 4. "facts": ids of the facts below that speak for this diagnosis (at least one).
-5. "against": at most 25 words; one real fact from the CASE that argues against it, or the key finding it fails to explain. Never "consistent with", "supports" or "does not clearly explain".
-6. A valid ICD-10-CM code, different for each diagnosis. Codes from the official list for some candidates:
-{icd_hints(([must] if must else []) + alt[:5], text)}
+5. "against": at most 25 words, in your own words; one real fact from the CASE that argues against it, or the key finding it fails to explain. Use the words and numbers of the CASE for that fact. Never "consistent with", "supports" or "does not clearly explain".
+6. A valid ICD-10-CM code, different for each diagnosis. If unsure of the full code, give the 3-character category. Codes from the official list for some candidates:
+{icd_hints(hint_names, text)}
 
 FACTS
 {_facts(resp)}
@@ -130,32 +135,41 @@ CASE
 {text}
 
 Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":5,"facts":["f1"],"against":"one sentence","working":false}}]}}"""
-
-    def check(o):
-        add = o.get("add")
-        if not isinstance(add, list) or len(add) != k or not all(isinstance(d, dict) and d.get("name") for d in add):
-            return [f'"add" must hold exactly {k} entries']
-        p = []
-        for d in add:
+        rec["calls"] += 1
+        raw = llm([{"role": "user", "content": prompt}], 900, 0.3 + 0.1 * attempt)
+        o = M.pick_json(raw)
+        add = [d for d in (o.get("add") if isinstance(o, dict) and isinstance(o.get("add"), list) else []) if isinstance(d, dict) and d.get("name")]
+        took = []
+        for d in add[:k]:
+            why = ""
             miss = [q for q in ("icd10", "likelihood", "facts", "against") if not d.get(q)]
             if miss:
-                p.append(f"{d['name']!r} is missing {', '.join(miss)}"); continue
-            if set(d["facts"]) - ids:
-                p.append(f"{d['name']!r} cites unknown fact ids; use only {', '.join(sorted(ids))}")
-            if not isinstance(d["likelihood"], (int, float)) or not 1 <= d["likelihood"] <= top:
-                p.append(f"likelihood of {d['name']!r} must be a number from 1 to {top}")
-            if leaks(d["against"], banned):
-                p.append(f"'against' for {d['name']!r} uses information that is not in the CASE")
-        if must and not _is(add[0]["name"], must):
-            p.append(f'the first new entry must be "{must}"')
-        if p:
-            return p
-        icd_category_fallback({"differential": add}, text)
-        trial = copy.deepcopy(resp); trial["differential"] = have + [_entry(d) for d in add]
-        old = set(_problems(c, resp, text, article))      # only problems the new entries bring
-        return [x for x in _problems(c, trial, text, article) if x not in old and "working diagnosis" not in x and "anchoring" not in x and "red flag" not in x]
-    o = _step(llm, prompt, check, 900, rec, "list")
-    have += [_entry(d) for d in o["add"]]
+                why = "missing " + ", ".join(miss)
+            elif not isinstance(d["facts"], list) or set(map(str, d["facts"])) - g_ids:
+                why = "cites unknown fact ids"
+            elif not isinstance(d["likelihood"], (int, float)) or d["likelihood"] < 1:
+                why = "likelihood must be a number"
+            elif must and not _is(d["name"], must):
+                why = f'the first new entry must be "{must}"'
+            elif leaks(d["against"], banned):
+                why = "'against' repeats a phrase that is not in the CASE; write it in your own words from the CASE"
+            else:
+                e = _entry(d); e["likelihood"] = min(e["likelihood"], int(min(x["likelihood"] for x in have)))
+                icd_category_fallback({"differential": [e]}, text)
+                trial = copy.deepcopy(resp); trial["differential"] = have + [e]
+                old = set(_problems(c, resp, text, article))
+                bad = [x for x in _problems(c, trial, text, article) if x not in old and "working diagnosis" not in x and "anchoring" not in x and "red flag" not in x]
+                if bad:
+                    why = "; ".join(bad[:2])
+                else:
+                    have.append(e); took.append(e["name"]); must = None
+            if why:
+                refused.append((d["name"], why))
+                if must:
+                    break
+        rec["log"].append({"step": "list", "attempt": attempt, "took": took, "problems": [f"{n}: {w}" for n, w in refused[-3:]], "raw": raw[:800]})
+    if len(have) < N_DX:
+        raise ValueError(f"list: only {len(have)} diagnoses; last problem {refused[-1] if refused else None}")
 
 
 def _entry(d):
@@ -176,17 +190,18 @@ KINDS = ("urgent", "stop_medicine", "avoid")
 
 def flags(c, resp, text, article, llm, rec):
     g, banned = Ground(text), article_only(article, text)
-    base = f"""{_priv(c)}
-Write the RED FLAGS for the doctor who has the CASE below in front of them. A red flag is a danger that changes what the doctor does TODAY:
+    names = "; ".join(d["name"] for d in resp["differential"][:3])
+    base = f"""Write the RED FLAGS for the doctor who has the CASE below in front of them. A red flag is a danger that changes what the doctor does TODAY:
 - "urgent": a danger already visible in the case, or a dangerous complication this patient is at real risk of, that needs same-day action
 - "stop_medicine": a medicine this patient is taking that should be stopped or changed now
 - "avoid": a test, drug or procedure that would be dangerous for this patient
 RULES
-1. 1 to 3 red flags, the most dangerous first. One good flag is better than three weak ones. Look for a medicine to stop and a test to avoid, but add one only when the CASE gives a real reason.
+1. 0 to 3 red flags, the most dangerous first. Check the vital signs, every abnormal lab value, the imaging, the medicines and the planned procedures. One good flag is better than three weak ones; if there is truly no such danger, give an empty list. Look for a medicine to stop and a test to avoid, but add one only when the CASE gives a real reason.
 2. Each "text" is one complete sentence of at most 35 words that names the danger, the fact from the CASE behind it, and what to do.
 3. "case_fact": the words from the CASE that make it a danger, copied exactly (3 to 15 words).
 4. Do not ask for something the CASE says was already done. Do not write general advice that fits any patient (fever, weight loss, "monitor closely", "biopsy to confirm the diagnosis").
-5. Never state a finding, medicine or result that is not in the CASE, and never use what you know only from the privileged information.
+5. Never state a finding, medicine or result that is not in the CASE.
+Diagnoses being considered: {names}
 """
     prompt = base + f"""
 CASE
@@ -195,41 +210,60 @@ CASE
 Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied from the CASE","danger":"the danger in a few words","text":"one sentence"}}]}}"""
     low = re.sub(r"\W+", " ", text.lower())
 
-    def check(o):
-        fl = o.get("redFlags")
-        if not isinstance(fl, list) or not 1 <= len(fl) <= 3 or not all(isinstance(x, dict) for x in fl):
-            return ["give 1 to 3 red flags as objects"]
-        p = []
-        for i, x in enumerate(fl, 1):
-            t, f, dg = (str(x.get(q) or "").strip() for q in ("text", "case_fact", "danger"))
-            if x.get("kind") not in KINDS:
-                p.append(f"red flag {i}: kind must be urgent, stop_medicine or avoid")
-            if not t or not f or not dg:
-                p.append(f"red flag {i}: case_fact, danger and text are all needed"); continue
-            if re.sub(r"\W+", " ", f.lower()).strip() not in low:
-                p.append(f"red flag {i}: case_fact is not copied word for word from the CASE: {f!r}")
-            elif len(f.split()) < 2:
-                p.append(f"red flag {i}: case_fact is too short")
-            if Ground(f).overlap(t) == 0:
-                p.append(f"red flag {i}: the sentence does not mention its case_fact")
-            if not g.numbers_ok(t):
-                p.append(f"red flag {i}: has a number that is not in the CASE")
-            if GENERIC_FLAG.search(t):
-                p.append(f"red flag {i}: is general advice or a normal work-up step; name a danger specific to this patient, or leave it out")
-            if len(t.split()) > 35 or len(t.split()) < 6:
-                p.append(f"red flag {i}: must be one sentence of 6 to 35 words")
-            if leaks(t, banned):
-                p.append(f"red flag {i}: uses information that is not in the CASE")
-        if p:
-            return p
-        for i, x in enumerate(fl, 1):
-            v = review(llm, rec, text, "RED FLAG: " + x["text"], FLAG_REVIEW)
-            if v != "GOOD":
-                p.append(f"red flag {i} was judged {v} by a second reader ({FLAG_WHY[v]}): {x['text']!r}; replace it or leave it out")
-        return p
-    o = _step(llm, prompt, check, 700, rec, "flags")
-    rec["flag_detail"] = o["redFlags"]
-    resp["redFlags"] = [x["text"].strip() for x in o["redFlags"]]
+    good, empty = [], 0
+
+    def one(x):
+        t, f, dg = (str(x.get(q) or "").strip() for q in ("text", "case_fact", "danger"))
+        if x.get("kind") not in KINDS:
+            return "kind must be urgent, stop_medicine or avoid"
+        if not t or not f or not dg:
+            return "case_fact, danger and text are all needed"
+        if not _copied(f, low, g):
+            return f"case_fact is not copied from the CASE: {f!r}"
+        if Ground(f).overlap(t) == 0 and not set(re.findall(r"\d+(?:\.\d+)?", f)) & set(re.findall(r"\d+(?:\.\d+)?", t)):
+            return "the sentence does not mention its case_fact"
+        if not g.numbers_ok(t):
+            return "has a number that is not in the CASE"
+        if GENERIC_FLAG.search(t):
+            return "is general advice or a normal work-up step"
+        if not 6 <= len(t.split()) <= 35:
+            return "must be one sentence of 6 to 35 words"
+        if leaks(t, banned):
+            return "uses information that is not in the CASE"
+        if any(_near_dup(t, y["text"]) for y in good):
+            return "repeats an earlier red flag"
+        v = review(llm, rec, text, "RED FLAG: " + t, FLAG_REVIEW)
+        return "" if v == "GOOD" else f"was judged {v} by a second reader ({FLAG_WHY[v]})"
+
+    msgs = [{"role": "user", "content": prompt}]
+    for k in range(ROUNDS):
+        rec["calls"] += 1
+        raw = llm(msgs, 700, 0.3)
+        o = M.pick_json(raw)
+        fl = [x for x in o["redFlags"] if isinstance(x, dict)][:3] if isinstance(o, dict) and isinstance(o.get("redFlags"), list) else None
+        probs = []
+        if fl is None:
+            probs = ['reply with {"redFlags":[...]}']
+        for x in fl or []:
+            if len(good) < 3 and not any(x.get("text") == y["text"] for y in good):
+                w = one(x)
+                if w:
+                    probs.append(f"{str(x.get('text'))!r} {w}")
+                else:
+                    good.append(x)
+        rec["log"].append({"step": "flags", "attempt": k, "problems": probs, "raw": raw[:1200]})
+        if good or fl == []:                       # at least one good flag, or the teacher honestly says there is none
+            break
+        msgs = msgs[:1] + [{"role": "assistant", "content": raw[:3000]}, {"role": "user", "content": "These red flags were refused:\n- " + "\n- ".join(probs)
+                           + "\nLook again for a real danger in the CASE. If there is none, reply with an empty list. JSON only."}]
+    rec["flag_detail"] = good
+    resp["redFlags"] = [x["text"].strip() for x in good] or ["none"]      # "none" is the official wording for no red flag
+
+
+def _copied(f, low, g):
+    """The quoted fact is in the case: word for word, or with only small differences (joined pieces, a dropped word)."""
+    n = re.sub(r"\W+", " ", f.lower()).strip()
+    return len(n.split()) >= 2 and (n in low or g.fact_ok(f, 0.9))
 
 
 # ---------------------------------------------------------------- second reading (fresh context, no answer key)
@@ -299,8 +333,8 @@ Reply with JSON only: {{"case_fact":"words copied from the CASE","text":"1-2 sen
         p = []
         if not t or not f:
             return ["text and case_fact are both needed"]
-        if re.sub(r"\W+", " ", f.lower()).strip() not in low:
-            p.append(f"case_fact is not copied word for word from the CASE: {f!r}")
+        if not _copied(f, low, g):
+            p.append(f"case_fact is not in the CASE: {f!r}; copy it from the CASE below, not from anywhere else")
         if Ground(f).overlap(t) == 0:
             p.append("the text does not mention its case_fact")
         if len(t.split()) > 60:
@@ -343,7 +377,7 @@ def rewrite_case(job: dict, llm) -> dict:
                 d["working"] = _is(d["name"], must)
         anchoring(c, resp, text, article, llm, rec)
         flags(c, resp, text, article, llm, rec)
-        probs = _problems(c, resp, text, article)
+        probs = [x for x in _problems(c, resp, text, article) if not (resp["redFlags"] == ["none"] and re.search("red ?flag", x, re.I))]
         if len(resp["differential"]) != N_DX:
             probs.append(f"{len(resp['differential'])} diagnoses instead of {N_DX}")
         if sum(d["working"] for d in resp["differential"]) != bool(wd):

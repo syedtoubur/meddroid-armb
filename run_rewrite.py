@@ -1,5 +1,5 @@
 # Phase 2 data on Kaggle T4 x2: the teacher (same MedGemma 2 file as before) rewrites its kept answers (rewrite.py).
-# RW_SMOKE=1: 10 jobs covering every kind, full path, prints old/new answers and FAIL: lines. RW_SHARD / RW_NSHARD split the full run.
+# RW_SMOKE=1: 16 jobs covering every kind, full path, prints old/new answers and FAIL: lines. RW_SHARD / RW_NSHARD split the full run.
 import collections, fnmatch, glob, hashlib, json, os, re, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -25,8 +25,8 @@ if SMOKE:
     sup = lambda j: json.loads(j["old"]["dx"]["response"])["anchoring"]["supported"]
     n = lambda j: len(json.loads(j["old"]["dx"]["response"])["differential"])
     O = [j for j in jobs if j["kind"] == "original"]; S = lambda s: [j for j in O if j["case"]["scenario"] == s and not j["wd_dropped"]]
-    groups = [[j for j in S("none") if n(j) == 3][:1], [j for j in S("none") if n(j) == 4][:1], [j for j in S("wrong") if sup(j)][:2], [j for j in S("wrong") if not sup(j)][:1],
-              S("right")[:1], [j for j in O if j["wd_dropped"]][:1], [j for j in jobs if j["key"].endswith("twin-right")][:1], [j for j in jobs if j["key"].endswith("twin-wrong")][:2]]
+    groups = [[j for j in S("none") if n(j) == 3][:1], [j for j in S("none") if n(j) == 4][:1], [j for j in S("wrong") if sup(j)][:2], [j for j in S("wrong") if not sup(j)][:3],
+              S("right")[:3], [j for j in O if j["wd_dropped"]][:2], [j for j in jobs if j["key"].endswith("twin-right")][:2], [j for j in jobs if j["key"].endswith("twin-wrong")][:2]]
     jobs = [j for g in groups for j in g]
 else:
     jobs = jobs[int(os.environ.get("RW_SHARD", "0"))::int(os.environ.get("RW_NSHARD", "1"))]
@@ -68,7 +68,8 @@ with open(f"{W}/train_pairs_armC.jsonl", "w") as fo:
 print("SUMMARY_JSON " + json.dumps({"jobs": len(done), "ok": len(ok), "sec_per_job_wall": round(sec / max(1, len(done)), 1), "tok": dict(TOK),
       "by": {f"{k}/{s}": f"{sum(r['status']=='ok' for r in done if (r['kind'],r['scenario'])==(k,s))}/{sum((r['kind'],r['scenario'])==(k,s) for r in done)}" for k, s in sorted({(r["kind"], r["scenario"]) for r in done})},
       "drops": collections.Counter(r.get("why", "")[:60] for r in done if r["status"] != "ok").most_common(12),
-      "reviews": collections.Counter(x["verdict"] for r in done for x in r["log"] if x["step"] == "review"), "total_min": round((time.time() - T0) / 60, 1)}))
+      "reviews": collections.Counter(x["verdict"] for r in done for x in r["log"] if x["step"] == "review"), "no_red_flag": sum(r.get("flag_detail") == [] for r in ok), "flags_per_answer": collections.Counter(len(r.get("flag_detail") or []) for r in ok),
+      "flag_kinds": collections.Counter(x["kind"] for r in ok for x in r["flag_detail"]), "total_min": round((time.time() - T0) / 60, 1)}))
 for r in done if SMOKE else []:
     c = chunk[r["id"].split("#")[0]]
     print("RW " + json.dumps({k: r.get(k) for k in ("id", "kind", "scenario", "truth", "wd", "status", "why", "wd_dropped", "anchoring_kept", "flag_detail", "old", "new", "log")} | {"case": c["hx"]}, ensure_ascii=False))
