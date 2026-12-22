@@ -40,19 +40,21 @@ def find_all(pattern):
     return glob.glob(f"/kaggle/input/**/{pattern}", recursive=True)
 PAIRS_FILES = sorted(find_all(PAIRS_NAME))
 assert PAIRS_FILES, f"Attach the notebook output(s) that hold {PAIRS_NAME}."
+def pair_key(r):                                         # a twin has the same patient id but another prompt (other working diagnosis)
+    return hashlib.sha256(r["prompt"].encode()).hexdigest()
 rows, seen = [], set()
 for fp in PAIRS_FILES:                                   # one file per generation notebook (shards); de-duplicated
     for l in open(fp):
         if l.strip():
             r = json.loads(l)
-            if (r["id"], r["kind"]) not in seen:
-                seen.add((r["id"], r["kind"])); rows.append(r)
+            if pair_key(r) not in seen:
+                seen.add(pair_key(r)); rows.append(r)
 PAIRS = ";".join(PAIRS_FILES)
 print(PAIRS, len(rows), "JSON pairs:", {k: sum(r["kind"] == k for r in rows) for k in ("dx", "qt")})
 random.Random(0).shuffle(rows)
 held = [r for r in rows if r["kind"] == "dx"][:4] + [r for r in rows if r["kind"] == "qt"][:2]
-held_ids = {(r["id"], r["kind"]) for r in held}
-json_train = [r for r in rows if (r["id"], r["kind"]) not in held_ids]
+held_ids = {pair_key(r) for r in held}
+json_train = [r for r in rows if pair_key(r) not in held_ids]
 if SMOKE:
     json_train = json_train[:16]
 
