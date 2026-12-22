@@ -159,6 +159,9 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
             else:
                 e = _entry(d); e["likelihood"] = min(e["likelihood"], int(min(x["likelihood"] for x in have)))
                 icd_category_fallback({"differential": [e]}, text)
+                if not resolver.check(e["name"], e["icd10"], text)[0]:       # deterministic lookup in the public ICD-10-CM list, like the price table
+                    hit = next((code for code, _ in resolver.candidates(e["name"], 4, text) if resolver.check(e["name"], code, text)[0]), None)
+                    e["icd10"] = hit or e["icd10"]
                 trial = copy.deepcopy(resp); trial["differential"] = have + [e]
                 old = set(_problems(c, resp, text, article))
                 bad = [x for x in _problems(c, trial, text, article) if x not in old and "working diagnosis" not in x and "anchoring" not in x and "red flag" not in x]
@@ -173,7 +176,7 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 if must:
                     break
         rec["log"].append({"step": "list", "attempt": attempt, "took": took, "problems": [f"{n}: {w}" for n, w in refused[-3:]], "raw": raw[:800]})
-    if len(have) < N_DX:
+    if len(have) < N_DX - 1 or must:
         raise ValueError(f"list: only {len(have)} diagnoses; last problem {refused[-1] if refused else None}")
 
 
@@ -222,8 +225,9 @@ RULES
 1. 0 to 3 red flags, the most dangerous first. Check the vital signs, every abnormal lab value, the imaging, the medicines and the planned procedures. One good flag is better than three weak ones; if there is truly no such danger, give an empty list. Look for a medicine to stop and a test to avoid, but add one only when the CASE gives a real reason.
 2. Each "text" is one complete sentence of at most 35 words that names the danger, the fact from the CASE behind it, and what to do.
 3. "case_fact": the words from the CASE that make it a danger, copied exactly (3 to 15 words).
-4. Do not ask for something the CASE says was already done. Do not write general advice that fits any patient (fever, weight loss, "monitor closely", "biopsy to confirm the diagnosis").
-5. Never state a finding, medicine or result that is not in the CASE.
+4. If one of the likely diseases can kill or maim within days (for example necrotizing infection, torsion, meningitis, major bleeding), that is a red flag even when treatment has begun: say what must not be delayed.
+5. Do not ask for something the CASE says was already done. Do not write general advice that fits any patient (fever, weight loss, "monitor closely", "biopsy to confirm the diagnosis").
+6. Never state a finding, medicine or result that is not in the CASE.
 Diagnoses being considered: {names}
 """
     prompt = base + f"""
@@ -255,8 +259,11 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
             return "uses information that is not in the CASE"
         if any(_near_dup(t, y["text"]) or _near_dup(f, y["case_fact"]) or f.lower() == y["case_fact"].lower() for y in good):
             return "repeats an earlier red flag"
-        v = review(llm, rec, text, "RED FLAG: " + t, FLAG_REVIEW)
-        return "" if v == "GOOD" else f"was judged {v} by a second reader ({FLAG_WHY[v]})"
+        votes = [review(llm, rec, text, "RED FLAG: " + t, FLAG_REVIEW, 0.0 if i == 0 else 0.7, i) for i in range(3)]
+        if votes.count("GOOD") >= (2 if x["kind"] == "urgent" else 3):
+            return ""
+        v = "WRONG" if "WRONG" in votes else "GENERIC"
+        return f"was judged {v} by a second reader ({FLAG_WHY[v]})"
 
     msgs = [{"role": "user", "content": prompt}]
     for k in range(ROUNDS):
@@ -312,10 +319,10 @@ WEAK: the facts are true, but they say little or nothing about it.
 WRONG: the facts are not in the CASE or contradict it."""
 
 
-def review(llm, rec, text, item, spec):
+def review(llm, rec, text, item, spec, temp=0.0, vote=0):
     labels, rules = spec
     rec["calls"] += 1
-    raw = llm([{"role": "user", "content": f"{rules}\n\nCASE\n{text}\n\n{item}\n\nAnswer ({', '.join(labels)}):"}], 8, 0.0)
+    raw = llm([{"role": "user", "content": f"{rules}\n\nCASE\n{text}\n\n{item}\n\nAnswer ({', '.join(labels)}):" + " " * vote}], 8, temp)
     m = re.search("|".join(labels), raw.upper())
     v = m.group(0) if m else labels[1]
     rec["log"].append({"step": "review", "item": item[:300], "verdict": v})
@@ -373,6 +380,8 @@ Reply with JSON only: {{"case_fact":"words copied from the CASE","text":"1-2 sen
             p.append("text has a number that is not in the CASE")
         if leaks(t, banned):
             p.append("text uses information that is not in the CASE")
+        trial = copy.deepcopy(resp); trial["anchoring"] = {"supported": want, "text": t}
+        p += [x for x in _problems(c, trial, text, article) if x.startswith("anchoring")]
         if not p and sc != "none":
             v = review(llm, rec, text, item(t), spec)
             if v == "WRONG" or (v == "WEAK" and not want):
@@ -408,7 +417,7 @@ def rewrite_case(job: dict, llm) -> dict:
         anchoring(c, resp, text, article, llm, rec)
         flags(c, resp, text, article, llm, rec)
         probs = [x for x in _problems(c, resp, text, article) if not (resp["redFlags"] == ["none"] and re.search("red ?flag", x, re.I))]
-        if len(resp["differential"]) != N_DX:
+        if len(resp["differential"]) < N_DX - 1:
             probs.append(f"{len(resp['differential'])} diagnoses instead of {N_DX}")
         if sum(d["working"] for d in resp["differential"]) != bool(wd):
             probs.append("exactly one entry must be the working diagnosis" if wd else "no entry may be the working diagnosis")

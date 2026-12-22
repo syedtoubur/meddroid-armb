@@ -32,6 +32,10 @@ if SMOKE:
     jobs += [j for j in O if j["key"] not in seen][20:28]
 else:
     jobs = jobs[int(os.environ.get("RW_SHARD", "0"))::int(os.environ.get("RW_NSHARD", "1"))]
+GATE = 24        # full run: the first 24 answers are the small test; stop there if they are not good enough
+if not SMOKE:
+    import random
+    random.Random(7).shuffle(jobs)
 print("to do", len(jobs), flush=True)
 
 from huggingface_hub import hf_hub_download, list_repo_files
@@ -57,10 +61,18 @@ def work(j):
     with lock, open(REC, "a") as fo: fo.write(json.dumps(r, ensure_ascii=False) + "\n")
     return r
 done = []
-with ThreadPoolExecutor(NP) as ex:
-    for f in as_completed([ex.submit(work, j) for j in jobs]):
+def run_batch(js):
+  with ThreadPoolExecutor(NP) as ex:
+    for f in as_completed([ex.submit(work, j) for j in js]):
         r = f.result(); done.append(r)
         print(f"[{len(done)}/{len(jobs)}] {r['id']} {r['scenario']} {r['status']} calls={r['calls']} {r['seconds']}s {r.get('why','')[:300]}", flush=True)
+run_batch(jobs[:GATE])
+okg = [r for r in done if r["status"] == "ok"]; none = sum(not r.get("flag_detail") for r in okg)
+print(f"GATE: {len(okg)}/{len(done)} passed, {none} without a red flag, 5 diagnoses in {sum(len(r['new']['differential']) == 5 for r in okg)}", flush=True)
+if len(okg) < 0.75 * len(done) or none > 0.5 * len(okg) or any(r.get("why", "").startswith("error") for r in done):
+    fail("the first answers are not good enough; full run stopped to save GPU time")
+elif not SMOKE:
+    run_batch(jobs[GATE:])
 srv.terminate(); sec = time.time() - t1
 ok = [r for r in done if r["status"] == "ok"]
 with open(f"{W}/train_pairs_armC.jsonl", "w") as fo:
@@ -72,7 +84,7 @@ print("SUMMARY_JSON " + json.dumps({"jobs": len(done), "ok": len(ok), "sec_per_j
       "drops": collections.Counter(r.get("why", "")[:60] for r in done if r["status"] != "ok").most_common(12),
       "reviews": collections.Counter(x["verdict"] for r in done for x in r["log"] if x["step"] == "review"), "no_red_flag": sum(r.get("flag_detail") == [] for r in ok), "flags_per_answer": collections.Counter(len(r.get("flag_detail") or []) for r in ok),
       "flag_kinds": collections.Counter(x["kind"] for r in ok for x in r["flag_detail"]), "total_min": round((time.time() - T0) / 60, 1)}))
-for r in done if SMOKE else []:
+for r in done if SMOKE else done[:GATE] + done[GATE::12]:
     c = chunk[r["id"].split("#")[0]]
     print("RW " + json.dumps({k: r.get(k) for k in ("id", "kind", "scenario", "truth", "wd", "status", "why", "wd_dropped", "anchoring_kept", "flag_detail", "old", "new", "log")} | {"case": c["hx"]}, ensure_ascii=False))
 if any(r.get("why", "").startswith("error") for r in done): fail("a case raised an exception: " + next(r["why"] for r in done if r.get("why", "").startswith("error")))
