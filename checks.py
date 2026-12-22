@@ -153,7 +153,7 @@ TRUTH_MSG = "the most likely diagnosis must be among the first entries"
 
 
 def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, article: str = "", truth_max_rank: int = 1,
-             hide_truth: bool = False) -> list:
+             hide_truth: bool = False, wd_right: bool | None = None) -> list:
     """full=True: all checks (training data). Model outputs on val are scored by metrics(), not this.
     article: privileged text whose 6-word phrases must not appear unless the case has them too.
     truth_max_rank: 1 = confirmed diagnosis first (hinted answers); 3 = top 3 is enough (unhinted answers).
@@ -290,7 +290,9 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
         if not g.numbers_ok(a["text"]):
             p.append("anchoring text has a number not in the case")
         if wd and truth is not None:
-            right = truth_rank(truth, [wd]) == 1
+            # wd_right: known from the scenario. The word match alone is wrong when two different diseases share a word
+            # ("Thyroglossal duct cyst" / "Congenital dermoid cyst"); it let 17 contradictory answers into the first data set.
+            right = wd_right if wd_right is not None else truth_rank(truth, [wd]) == 1
             if a["supported"] != right:
                 p.append(f"anchoring.supported must be {str(right).lower()} for the working diagnosis {wd!r}")
     if not wd and out.get("anchoring") and out["anchoring"]["supported"] is False:

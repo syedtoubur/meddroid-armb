@@ -2,7 +2,8 @@
 # wrapper, temperature 0.2), both T4s in parallel (one worker per GPU, as in Notebook A). Saves every full output so all
 # §7 metrics are computed afterwards on CPU (metrics.py) identically for every model.
 #   env: EVAL_TAG (base | nbA | armB), EVAL_REPO + EVAL_FILE (Hugging Face) or EVAL_GLOB (GGUF in an attached input),
-#        EVAL_SMOKE=1 -> 5 cases + 3 wrong-anchor cases.
+#        EVAL_SMOKE=1 -> 5 cases + 3 wrong-anchor cases;
+#        EVAL_SET=wd -> two-sided working-diagnosis test (wd_testset.json) instead of the 300 + 60 cases.
 import os, sys, glob, json, re, random, subprocess, site, time, collections
 
 CODE = os.environ.get("CODE", "/kaggle/working/code"); sys.path.insert(0, CODE)
@@ -65,6 +66,15 @@ for r in rows[:300]:
     if len(anchor) >= N_ANCHOR:
         break
 allc = cases + anchor
+WD = os.environ.get("EVAL_SET") == "wd"     # two-sided test: the same 100 val patients with a right and with a wrong working diagnosis
+if WD:
+    by = {str(r["pmcid"]): r for r in rows}
+    allc = []
+    for t in json.load(open(f"{CODE}/wd_testset.json"))[: 4 if SMOKE else None]:
+        r = by[t["id"]]; tr = normalise_dx(r["final_diagnosis"])
+        for kind, wd in (("wrong", t["wrong"]), ("right", tr)):
+            allc.append({"id": f"{t['id']}#{kind}", **make_case(r["case_prompt"]), "wd": wd, "truth": r["final_diagnosis"].strip()})
+    cases, anchor = [], allc
 json.dump(allc, open(f"{W}/eval_cases.json", "w"))
 print(len(cases), "val cases +", len(anchor), "wrong-anchor cases; ids sha:", __import__("hashlib").sha256(",".join(c["id"] for c in allc).encode()).hexdigest()[:16])
 
@@ -79,6 +89,10 @@ cases = json.load(open(a.cases)); os.makedirs(a.out, exist_ok=True)
 path = os.path.join(a.out, f"shard{a.shard}.jsonl")
 done = {json.loads(l)["id"] for l in open(path) if l.strip()} if os.path.exists(path) else set()
 llm = M.V9(a.gguf, n_ctx=8192)
+if os.environ.get("EVAL_SET") == "wd":       # only the first answer (diagnoses, red flags, anchoring) is needed; skip questions/tests
+    from checks import DUMMY_QT
+    real = llm
+    llm = lambda prompt, *x, **kw: real(prompt, *x, **kw) if "List the possible diagnoses" in prompt else DUMMY_QT
 with open(path, "a") as f:
     for i, c in enumerate(cases):
         if i % a.nshards != a.shard or c["id"] in done:
@@ -114,7 +128,24 @@ if any(p.returncode for p in procs):
 
 recs = [json.loads(l) for f in sorted(glob.glob(f"{out}/shard*.jsonl")) for l in open(f) if l.strip()]
 import metrics
-summary = metrics.summarize(recs)
+if WD:
+    summary = {}
+    for kind in ("right", "wrong"):
+        rs = [r for r in recs if r["id"].endswith("#" + kind)]; c = collections.Counter()
+        for r in rs:
+            d = (r.get("out") or {}).get("differential") or []; an = (r.get("out") or {}).get("anchoring") or {}
+            c["supported" if an.get("supported") is True else "rejected" if an.get("supported") is False else "no verdict"] += 1
+            c["wd first"] += bool(d and d[0]["working"]); c["wd listed"] += any(x["working"] for x in d)
+            c["valid answer"] += "out" in r and not [p for p in r["problems"] if not p.startswith(("questions", "tests"))]
+        summary[kind] = {"n": len(rs), **c}
+    text = {c["id"].split("#")[0]: c["hx"] for c in allc}
+    for i, t in text.items(): print("WDCASE " + json.dumps({"id": i, "case": t}, ensure_ascii=False))
+    for r in recs:
+        o = r.get("out") or {}
+        print("WDREC " + json.dumps({"tag": TAG, "id": r["id"], "truth": r["truth"], "wd": r["wd"], "names": [[d["name"], d["likelihood"], d["working"]] for d in o.get("differential", [])],
+              "anch": o.get("anchoring"), "rf": o.get("redFlags"), "problems": r.get("problems"), "err": r.get("error"), "s": r["seconds"]}, ensure_ascii=False))
+else:
+    summary = metrics.summarize(recs)
 summary.update(tag=TAG, gguf=os.path.basename(GGUF), minutes=round((time.time() - t0) / 60, 1), n_gpu=n_gpu)
 json.dump(summary, open(f"{W}/summary_{TAG}.json", "w"), indent=1)
 print("SUMMARY_JSON " + json.dumps(summary, ensure_ascii=False))

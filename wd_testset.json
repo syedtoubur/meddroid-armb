@@ -1,0 +1,502 @@
+[
+{
+"id": "PMC10792683",
+"wrong": "Acute pulmonary edema",
+"from": "old60"
+},
+{
+"id": "PMC5226203",
+"wrong": "Histoplasmosis",
+"from": "old60"
+},
+{
+"id": "PMC10692447",
+"wrong": "Nerve sheath tumors",
+"from": "old60"
+},
+{
+"id": "PMC10189574",
+"wrong": "Cluster headache",
+"from": "old60"
+},
+{
+"id": "PMC10827368",
+"wrong": "Thrombophilia",
+"from": "old60"
+},
+{
+"id": "PMC11450918",
+"wrong": "Cholesteatoma",
+"from": "old60"
+},
+{
+"id": "PMC4298299",
+"wrong": "Trauma",
+"from": "old60"
+},
+{
+"id": "PMC9552548",
+"wrong": "Mastoiditis",
+"from": "old60"
+},
+{
+"id": "PMC5259934",
+"wrong": "Malignant spindle-cell tumor",
+"from": "old60"
+},
+{
+"id": "PMC7868713",
+"wrong": "Cerebrovascular disease",
+"from": "old60"
+},
+{
+"id": "PMC10757773",
+"wrong": "Sepsis",
+"from": "old60"
+},
+{
+"id": "PMC4637471",
+"wrong": "Neurofibromatosis type I",
+"from": "old60"
+},
+{
+"id": "PMC9069356",
+"wrong": "Infective endocarditis",
+"from": "old60"
+},
+{
+"id": "PMC8077327",
+"wrong": "Branchial cleft cyst",
+"from": "old60"
+},
+{
+"id": "PMC6722363",
+"wrong": "Eosinophilic cholangitis",
+"from": "old60"
+},
+{
+"id": "PMC6322178",
+"wrong": "A bronchogenic cyst",
+"from": "old60"
+},
+{
+"id": "PMC4538962",
+"wrong": "Neuroleptic malignant syndrome",
+"from": "old60"
+},
+{
+"id": "PMC2769402",
+"wrong": "Retropharyngeal abscess",
+"from": "old60"
+},
+{
+"id": "PMC8110398",
+"wrong": "Viral myopericarditis",
+"from": "old60"
+},
+{
+"id": "PMC3009980",
+"wrong": "Biliary cystadenocarcinoma",
+"from": "old60"
+},
+{
+"id": "PMC9530483",
+"wrong": "An infarct",
+"from": "old60"
+},
+{
+"id": "PMC5907733",
+"wrong": "Hematologic malignancy",
+"from": "old60"
+},
+{
+"id": "PMC11378097",
+"wrong": "A toxic or metabolic encephalomyelitis",
+"from": "old60"
+},
+{
+"id": "PMC7879327",
+"wrong": "Conjunctival lymphoproliferative lesion",
+"from": "old60"
+},
+{
+"id": "PMC6020128",
+"wrong": "Acneiform eruption",
+"from": "old60"
+},
+{
+"id": "PMC11513679",
+"wrong": "Orbital cellulitis",
+"from": "old60"
+},
+{
+"id": "PMC8325063",
+"wrong": "Heart failure",
+"from": "old60"
+},
+{
+"id": "PMC4684858",
+"wrong": "Organizing abscess with buccal-space infection",
+"from": "old60"
+},
+{
+"id": "PMC5935983",
+"wrong": "Tuberculosis",
+"from": "old60"
+},
+{
+"id": "PMC5149645",
+"wrong": "Sarcoma",
+"from": "old60"
+},
+{
+"id": "PMC5227125",
+"wrong": "Trauma-related canal multiplicity",
+"from": "old60"
+},
+{
+"id": "PMC8145670",
+"wrong": "Sarcomatoid carcinoma",
+"from": "old60"
+},
+{
+"id": "PMC7732962",
+"wrong": "Smooth muscle tumors",
+"from": "old60"
+},
+{
+"id": "PMC8123762",
+"wrong": "Twin-twin transfusion syndrome",
+"from": "old60"
+},
+{
+"id": "PMC11623969",
+"wrong": "Chronic lymphoid leukemia",
+"from": "old60"
+},
+{
+"id": "PMC11184822",
+"wrong": "Post-tracheostomy tracheal stenosis",
+"from": "old60"
+},
+{
+"id": "PMC9242798",
+"wrong": "Pheochromocytoma",
+"from": "old60"
+},
+{
+"id": "PMC2783086",
+"wrong": "Gastroesophageal reflux",
+"from": "old60"
+},
+{
+"id": "PMC6509785",
+"wrong": "Cervical ectopic pregnancy",
+"from": "old60"
+},
+{
+"id": "PMC3264539",
+"wrong": "Hydrocele",
+"from": "old60"
+},
+{
+"id": "PMC6753395",
+"wrong": "Clostridium difficile colitis",
+"from": "old60"
+},
+{
+"id": "PMC10410777",
+"wrong": "Tuberculosis",
+"from": "old60"
+},
+{
+"id": "PMC4460201",
+"wrong": "SLE flare with diffuse alveolar hemorrhage",
+"from": "old60"
+},
+{
+"id": "PMC8551589",
+"wrong": "Rheumatic arthritis",
+"from": "old60"
+},
+{
+"id": "PMC4301061",
+"wrong": "Malignant brain tumor",
+"from": "old60"
+},
+{
+"id": "PMC6280225",
+"wrong": "Cyst",
+"from": "old60"
+},
+{
+"id": "PMC9689437",
+"wrong": "Acute appendicitis",
+"from": "new"
+},
+{
+"id": "PMC11001620",
+"wrong": "Petrous apex meningioma",
+"from": "new"
+},
+{
+"id": "PMC10986904",
+"wrong": "Pseudomembranous colitis",
+"from": "new"
+},
+{
+"id": "PMC7422497",
+"wrong": "Brain abscess",
+"from": "new"
+},
+{
+"id": "PMC11605253",
+"wrong": "Acute rheumatic fever",
+"from": "new"
+},
+{
+"id": "PMC10881292",
+"wrong": "Pilonidal disease",
+"from": "new"
+},
+{
+"id": "PMC10412716",
+"wrong": "Osteochondroma",
+"from": "new"
+},
+{
+"id": "PMC9350514",
+"wrong": "Stroke",
+"from": "new"
+},
+{
+"id": "PMC7102466",
+"wrong": "Acute pericarditis",
+"from": "new"
+},
+{
+"id": "PMC4949491",
+"wrong": "Pyoderma gangrenosum",
+"from": "new"
+},
+{
+"id": "PMC7921186",
+"wrong": "Intracranial hemorrhage",
+"from": "new"
+},
+{
+"id": "PMC9987294",
+"wrong": "Acinic cell carcinoma",
+"from": "new"
+},
+{
+"id": "PMC5220412",
+"wrong": "Central giant-cell granuloma",
+"from": "new"
+},
+{
+"id": "PMC3893488",
+"wrong": "Cerebral venous sinus thrombosis",
+"from": "new"
+},
+{
+"id": "PMC11404511",
+"wrong": "Myxoma",
+"from": "new"
+},
+{
+"id": "PMC4131800",
+"wrong": "Bacterial endocarditis",
+"from": "new"
+},
+{
+"id": "PMC4643459",
+"wrong": "Phyllodes tumor",
+"from": "new"
+},
+{
+"id": "PMC7368196",
+"wrong": "Vitamin D deficiency",
+"from": "new"
+},
+{
+"id": "PMC8077366",
+"wrong": "Neurofibroma",
+"from": "new"
+},
+{
+"id": "PMC10336999",
+"wrong": "Nodular fasciitis",
+"from": "new"
+},
+{
+"id": "PMC6047307",
+"wrong": "Pustular psoriasis",
+"from": "new"
+},
+{
+"id": "PMC10405229",
+"wrong": "Tuberculous meningitis",
+"from": "new"
+},
+{
+"id": "PMC6532138",
+"wrong": "Appendicitis",
+"from": "new"
+},
+{
+"id": "PMC5040585",
+"wrong": "Osteosarcoma",
+"from": "new"
+},
+{
+"id": "PMC11088019",
+"wrong": "Akathisia",
+"from": "new"
+},
+{
+"id": "PMC5918757",
+"wrong": "Malignant lymphoma",
+"from": "new"
+},
+{
+"id": "PMC11395831",
+"wrong": "Acute coronary syndrome",
+"from": "new"
+},
+{
+"id": "PMC10562657",
+"wrong": "Lateral meniscal tear",
+"from": "new"
+},
+{
+"id": "PMC8209649",
+"wrong": "Primary adrenal lymphoma",
+"from": "new"
+},
+{
+"id": "PMC9160170",
+"wrong": "Peptic ulcer disease",
+"from": "new"
+},
+{
+"id": "PMC8842021",
+"wrong": "Central neurocytoma",
+"from": "new"
+},
+{
+"id": "PMC8323404",
+"wrong": "Haemorrhoids",
+"from": "new"
+},
+{
+"id": "PMC7752295",
+"wrong": "Intramuscular lipoma",
+"from": "new"
+},
+{
+"id": "PMC9362769",
+"wrong": "Ogilvie syndrome",
+"from": "new"
+},
+{
+"id": "PMC11526296",
+"wrong": "Hepatocellular carcinoma",
+"from": "new"
+},
+{
+"id": "PMC8238612",
+"wrong": "Hepatoblastoma",
+"from": "new"
+},
+{
+"id": "PMC7724421",
+"wrong": "Invasive aspergillosis",
+"from": "new"
+},
+{
+"id": "PMC11091505",
+"wrong": "Primary gastric malignancy",
+"from": "new"
+},
+{
+"id": "PMC11322017",
+"wrong": "Crohn's disease",
+"from": "new"
+},
+{
+"id": "PMC8414041",
+"wrong": "Fibroadenoma",
+"from": "new"
+},
+{
+"id": "PMC4088310",
+"wrong": "Synovial sarcoma",
+"from": "new"
+},
+{
+"id": "PMC9009468",
+"wrong": "Lumbar disc herniation",
+"from": "new"
+},
+{
+"id": "PMC5767479",
+"wrong": "Meningioma",
+"from": "new"
+},
+{
+"id": "PMC8580553",
+"wrong": "Community-acquired pneumonia",
+"from": "new"
+},
+{
+"id": "PMC10314746",
+"wrong": "Peutz-Jeghers syndrome",
+"from": "new"
+},
+{
+"id": "PMC11550089",
+"wrong": "Thyroid eye disease",
+"from": "new"
+},
+{
+"id": "PMC8933691",
+"wrong": "Myasthenia gravis",
+"from": "new"
+},
+{
+"id": "PMC7326743",
+"wrong": "Metastatic spinal tumor",
+"from": "new"
+},
+{
+"id": "PMC6159276",
+"wrong": "Epiglottic abscess",
+"from": "new"
+},
+{
+"id": "PMC7859595",
+"wrong": "Cardio-embolic stroke",
+"from": "new"
+},
+{
+"id": "PMC9016583",
+"wrong": "Acute pulmonary edema",
+"from": "new"
+},
+{
+"id": "PMC3457604",
+"wrong": "Facial nerve paralysis",
+"from": "new"
+},
+{
+"id": "PMC3170348",
+"wrong": "Acute appendicitis",
+"from": "new"
+},
+{
+"id": "PMC6969963",
+"wrong": "Lipoma",
+"from": "new"
+}
+]
