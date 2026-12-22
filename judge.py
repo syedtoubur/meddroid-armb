@@ -15,8 +15,23 @@ import re
 import meddroid_eval as M
 from metrics import strict_rank
 
-PROMPT = """You are a physician checking an answer key. Confirmed diagnosis: "{truth}". Candidate: "{name}".
-Answer with one word: SAME (same condition or a synonym), SPECIFIC (a more specific form of it), CATEGORY (its correct broader category), or NO."""
+PROMPT = """You are a physician checking an answer key. Compare the CANDIDATE with the CONFIRMED diagnosis and answer with one word.
+
+SAME: both names mean the same disease (a synonym, an abbreviation, an old name, or only a different word order or spelling).
+  Confirmed "Chickenpox", candidate "Varicella" -> SAME
+SPECIFIC: the candidate is NARROWER. It is the confirmed disease plus extra detail (subtype, site, cause or stage), so every patient with the candidate has the confirmed disease.
+  Confirmed "Pneumonia", candidate "Lobar pneumonia" -> SPECIFIC
+CATEGORY: the candidate is BROADER. It names a disease group that the confirmed disease belongs to, so every patient with the confirmed disease has the candidate.
+  Confirmed "Lobar pneumonia", candidate "Pneumonia" -> CATEGORY
+NO: anything else. This includes a different disease in the same organ, a different subtype of the same group, a disease that only shares symptoms or a cause, a complication, a symptom, and vague words such as "infection", "tumor", "benign lesion" or "other".
+  Confirmed "Gout", candidate "Septic arthritis" -> NO
+  Confirmed "Lobar pneumonia", candidate "Aspiration pneumonia" -> NO
+
+Check the direction: narrower candidate = SPECIFIC, broader candidate = CATEGORY. If unsure whether they are the same disease, answer NO.
+
+Confirmed: "{truth}"
+Candidate: "{name}"
+Answer (SAME, SPECIFIC, CATEGORY or NO):"""
 
 
 def disputed(recs: list) -> list:

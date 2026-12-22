@@ -1,7 +1,9 @@
 """GPU runner for the judge (Kaggle T4 x2, llama-server). Judge = Baichuan-M2-32B (Apache 2.0, Qwen2.5 family), chosen
 instead of the planned MedGemma because MedGemma 2 wrote armB's training answers. Changed before any verdict was seen.
 
-Question, disputed-case rule and decision rule are those of judge.py / compare.py. Added here:
+The disputed-case rule and decision rule are those of judge.py / compare.py. The question
+defines each label with examples (Syed's change after the small test, where SPECIFIC and CATEGORY were mixed up; made
+before any full-run result was seen). Added here:
   - control pairs with known answers: is the judge reliable enough to use?
   - strict reply check: a reply that is not exactly one of the four labels is asked again with a grammar and counted;
   - extra check, reported apart from the pre-registered result: cases that BOTH scorers marked wrong are judged too.
@@ -24,16 +26,21 @@ TAGS = ("base", "nbA", "armB")
 NP = 8
 LABELS = ("SAME", "SPECIFIC", "CATEGORY", "NO")
 GRAMMAR = 'root ::= "SAME" | "SPECIFIC" | "CATEGORY" | "NO"'
-# (confirmed diagnosis, candidate, is it a match?)
+# (confirmed diagnosis, candidate, right label); none of these is an example in the prompt
 CONTROLS = [
-    ("Myocardial infarction", "Heart attack", True), ("Pulmonary embolism", "Pulmonary thromboembolism", True),
-    ("Granulomatosis with polyangiitis", "Wegener's granulomatosis", True), ("Hansen's disease", "Leprosy", True),
-    ("Hepatolenticular degeneration", "Wilson's disease", True), ("Renal cell carcinoma", "Clear cell renal cell carcinoma", True),
-    ("Takotsubo cardiomyopathy", "Stress-induced cardiomyopathy", True), ("Giant cell arteritis", "Vasculitis", True),
-    ("Myocardial infarction", "Pulmonary embolism", False), ("Sarcoidosis", "Tuberculosis", False),
-    ("Crohn's disease", "Ulcerative colitis", False), ("Angiosarcoma", "Atypical pneumonia", False),
-    ("Renal cell carcinoma", "Hepatocellular carcinoma", False), ("Hypothyroidism", "Hyperthyroidism", False),
-    ("Bacterial meningitis", "Viral meningitis", False), ("Acute appendicitis", "Acute cholecystitis", False)]
+    ("Myocardial infarction", "Heart attack", "SAME"), ("Pulmonary embolism", "Pulmonary thromboembolism", "SAME"),
+    ("Granulomatosis with polyangiitis", "Wegener's granulomatosis", "SAME"), ("Hansen's disease", "Leprosy", "SAME"),
+    ("Hepatolenticular degeneration", "Wilson's disease", "SAME"), ("Takotsubo cardiomyopathy", "Stress-induced cardiomyopathy", "SAME"),
+    ("Renal cell carcinoma", "Clear cell renal cell carcinoma", "SPECIFIC"), ("Meningitis", "Tuberculous meningitis", "SPECIFIC"),
+    ("Vasculitis", "Giant cell arteritis", "SPECIFIC"), ("Lymphoma", "Follicular lymphoma", "SPECIFIC"),
+    ("Thyroid cancer", "Papillary thyroid carcinoma", "SPECIFIC"), ("Intestinal obstruction", "Small bowel obstruction due to adhesions", "SPECIFIC"),
+    ("Clear cell renal cell carcinoma", "Renal cell carcinoma", "CATEGORY"), ("Tuberculous meningitis", "Meningitis", "CATEGORY"),
+    ("Giant cell arteritis", "Vasculitis", "CATEGORY"), ("Follicular lymphoma", "Lymphoma", "CATEGORY"),
+    ("Papillary thyroid carcinoma", "Thyroid cancer", "CATEGORY"), ("Crohn's disease", "Inflammatory bowel disease", "CATEGORY"),
+    ("Myocardial infarction", "Pulmonary embolism", "NO"), ("Sarcoidosis", "Tuberculosis", "NO"), ("Crohn's disease", "Ulcerative colitis", "NO"),
+    ("Hypothyroidism", "Hyperthyroidism", "NO"), ("Bacterial meningitis", "Viral meningitis", "NO"),
+    ("Hemolytic uremic syndrome", "Thrombotic thrombocytopenic purpura", "NO"), ("Acute appendicitis", "Acute cholecystitis", "NO"),
+    ("Papillary thyroid carcinoma", "Medullary thyroid carcinoma", "NO"), ("Nocardiosis", "Infection", "NO"), ("Angiosarcoma", "Benign lesion", "NO")]
 FAILS = []
 
 
@@ -72,9 +79,9 @@ def both_wrong(recs):
             and M.word_match_rank(r["truth"], names5(r)) <= 0 and strict_rank(r["truth"], names5(r)) <= 0]
 
 
-def rank_of(r, V):
+def rank_of(r, V, ok=("SAME", "SPECIFIC", "CATEGORY")):
     """Same as judge.judge: the first name whose label is not NO gives the rank."""
-    return next((i + 1 for i, n in enumerate(names5(r)) if V[(r["truth"], n)]["label"] != "NO"), 0)
+    return next((i + 1 for i, n in enumerate(names5(r)) if V[(r["truth"], n)]["label"] in ok), 0)
 
 
 def main():
@@ -102,12 +109,16 @@ def main():
 
     # controls first
     ctl = [(t, n, want, ask((t, n), complete)) for t, n, want in CONTROLS]
-    good = sum((v["label"] not in (None, "NO")) == want for _, _, want, v in ctl)
+    hit = lambda x: x not in (None, "NO")  # noqa: E731
+    good = sum(hit(v["label"]) == hit(want) for _, _, want, v in ctl)
+    exact = sum(v["label"] == want for _, _, want, v in ctl)
     for t, n, want, v in ctl:
-        print(f"CONTROL {'ok ' if (v['label'] not in (None, 'NO')) == want else 'BAD'} {t} | {n} -> {v['label']} raw={v['raw']!r}")
-    print(f"CONTROLS {good}/{len(ctl)}", flush=True)
-    if good < 14:
-        fail(f"judge got only {good}/{len(ctl)} control pairs right")
+        print(f"CONTROL {'ok ' if v['label'] == want else 'BAD'} {t} | {n} -> {v['label']} (right: {want}) raw={v['raw']!r}")
+    print(f"CONTROLS hit-or-miss {good}/{len(ctl)}, exact label {exact}/{len(ctl)}", flush=True)
+    if good < 0.9 * len(ctl):
+        fail(f"judge got only {good}/{len(ctl)} control pairs right (hit or miss)")
+    if exact < 0.85 * len(ctl):
+        fail(f"judge gave the exact label on only {exact}/{len(ctl)} control pairs")
 
     pairs = sorted({(r["truth"], n) for t in TAGS for s in sets[t] for r in s for n in names5(r)})
     print("unique pairs to judge:", len(pairs), flush=True)
@@ -130,14 +141,15 @@ def main():
         fail("more than 5% of the replies were not a clean label")
 
     # results: main (pre-registered: disputed only) and extra (disputed + both-wrong)
-    for kind in ("main", "extra"):
+    KINDS = {"main": (0, LABELS[:3]), "extra": (1, LABELS[:3]), "main_nocat": (0, LABELS[:2]), "extra_nocat": (1, LABELS[:2])}
+    for kind, (ext, ok) in KINDS.items():               # *_nocat: a broader category is not counted as a hit
         out = f"{W}/result_{kind}"
         for t in TAGS:
             os.makedirs(f"{out}/eval_{t}", exist_ok=True)
             with open(f"{out}/eval_{t}/shard0.jsonl", "w") as f:
                 f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in recs[t])
-            use = sets[t][0] + (sets[t][1] if kind == "extra" else [])
-            jd = {r["id"]: rank_of(r, V) for r in use}
+            use = sets[t][0] + (sets[t][1] if ext else [])
+            jd = {r["id"]: rank_of(r, V, ok) for r in use}
             json.dump(jd, open(f"{out}/judged_{t}.json", "w"))
             rk = [jd.get(r["id"], strict_rank(r["truth"], names5(r)) if "out" in r else 0) for r in recs[t]]
             print(f"{kind.upper()}_RANKS " + json.dumps({"tag": t, "judged": len(jd), "judged_hits": sum(x > 0 for x in jd.values()),
