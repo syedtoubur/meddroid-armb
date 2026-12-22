@@ -104,14 +104,14 @@ def _facts(resp):
 
 
 # ---------------------------------------------------------------- codes
-_PICKS = {}         # one diagnosis name -> one code in the whole data set (same newborn / pregnancy / site situation)
+_PICKS = {}         # (diagnosis name, patient) -> code
 
 
 def _ask_code(llm, rec, name, cc, opts, what):
     if not opts:
         return None
     rec["calls"] += 1
-    raw = llm([{"role": "user", "content": f"Patient: {cc}\nDiagnosis being considered: \"{name}\"\nWhich {what} is right for this diagnosis?\n"
+    raw = llm([{"role": "user", "content": f"Patient: {cc}\nDiagnosis being considered: \"{name}\"\nWhich {what} is right for this diagnosis in this patient? The disease must be the same and the organ must fit.\n"
                 + "\n".join(f"{k}: {t}" for k, t in opts) + "\nPICK ONE: reply with the code only. Reply NONE if every entry is a different condition."}], 12, 0.0)
     return next((k for k, _ in sorted(opts, key=lambda o: -len(o[0])) if re.search(rf"(?<![\w.]){re.escape(k)}(?![\w.])", raw.upper())), None)
 
@@ -125,10 +125,12 @@ def settle_code(c, d, text, llm, rec) -> bool:
     named = b.named(name, text)
     if b.allowed(old or "R", text) and resolver.valid(old) and (b.confirmed(name, old, text) or (any(k[:3] == old[:3] for k, _ in named) and resolver.check(name, old, text)[0])):
         ok.add((name, old)); rec["codes"].append((name, old, old, "official")); return True
-    site = frozenset(icdlook.key(name)) in b.by_site
-    ck = (" ".join(icdlook.key(name)), bool(icdlook.NEWBORN.search(text)), bool(icdlook.PREG.search(text)), c["id"] if site else "")
+    first = b.options(name, text, 1)
+    if first and first[0][0] == b.short(old) and resolver.check(name, old, text)[0]:      # word check and index search agree
+        ok.add((name, old)); rec["codes"].append((name, old, old, "official")); return True
+    ck = (" ".join(icdlook.key(name)), c["id"])         # the same patient's twin gets the same code
     if ck not in _PICKS:
-        cc = c["cc"][:240]; opts = b.options(name, text, 8)
+        cc = c["hx"][:500]; opts = [(k, b.label(k, t)) for k, t in b.options(name, text, 8)]
         s = b.short(old)
         if s and b.allowed(s, text) and s not in dict(opts):
             opts.append((s, b.title[s]))
@@ -296,7 +298,7 @@ def _entry(d):
 
 def _problems(c, resp, text, article, rec):
     return check_dx(json.dumps(resp, ensure_ascii=False), official_case(c), c["truth_norm"], article=article, truth_max_rank=3,
-                    wd_right={"right": True, "wrong": False}.get(c["scenario"]), null_anchor=True, code_ok=rec["_code_ok"])
+                    wd_right={"right": True, "wrong": False}.get(c["scenario"]), null_anchor=True, code_ok=rec["_code_ok"], anchor_overlap=0.25)      # its fact is copied from the case and a reviewer reads it
 
 
 # ---------------------------------------------------------------- 2 red flags
@@ -495,7 +497,7 @@ def _refused(why) -> str:
     return "AN EARLIER VERSION WAS REFUSED, avoid the same mistake:\n" + "\n".join(f"- {w}" for w in why) + "\n" if why else ""
 
 
-KIND = [("against", r"^'against' for "), ("code", r"^ICD-10 for |uses the same ICD-10 code"), ("order", r"^the wrong working diagnosis is the first"),
+KIND = [("against", r"^'against' for "), ("code", r"^ICD-10 for |uses the same ICD-10 code"), ("order", r"^the (?:wrong|right) working diagnosis is"),
         ("entry", r"duplicates |repeats another entry|^name |is a condition already known|cites no facts"), ("anchoring", r"^anchoring"),
         ("flags", r"red ?flag"), ("facts", r"^fact f"), ("list", r"diagnoses instead of|^list:")]
 
@@ -555,6 +557,8 @@ def repair(c, resp, qt, issues, text, article, llm, rec, touched) -> None:
         elif part == "order":                    # the refused working diagnosis changes places with the confirmed one
             free = [i for i, d in enumerate(diff) if i and not d["working"]]
             t = next((i for i in free if normalise_dx(diff[i]["name"]).lower() == normalise_dx(c["truth_norm"]).lower()), None)
+            if c["scenario"] == "right":
+                t = next((i for i, d in enumerate(diff) if d["working"]), None)
             if t is None:
                 r = truth_rank(c["truth_norm"], [diff[i]["name"] for i in free]); t = free[r - 1] if r else None
             if t is None:
@@ -591,6 +595,8 @@ def _final(c, job, resp, qt, r, case, text, article, orig, touched, rec):
         probs.append("exactly one entry must be the working diagnosis" if wd else "no entry may be the working diagnosis")
     if c["scenario"] == "wrong" and diff[0]["working"]:
         probs.append("the wrong working diagnosis is the first entry")
+    if c["scenario"] == "right" and not diff[0]["working"]:
+        probs.append("the right working diagnosis is not the first entry")
     probs += [f"ICD-10 for {d['name']!r}: no official entry or category was found" for d in diff if (d["name"], d["icd10"]) not in rec["_code_ok"]]
     probs += [f"{diff[i]['name']!r} repeats another entry" for i in _repeats(c, diff)]
     dx = _compact(resp, DX_KEYS)
@@ -628,6 +634,11 @@ def rewrite_case(job: dict, llm) -> dict:
             _set_wd(resp, wd)
         if c["scenario"] == "right" and not any(d["working"] for d in resp["differential"]):
             resp["differential"][truth_rank(c["truth_norm"], [d["name"] for d in resp["differential"]]) - 1]["working"] = True
+        named = next((d for d in resp["differential"] if wd and _is(d["name"], wd)), None)
+        stale = bool(named) and not named["working"]      # the old answer marked and argued for another diagnosis than the doctor's
+        if stale:
+            for d in resp["differential"]:
+                d["working"] = d is named
         qt = json.loads(r["qt"]["response"]) if job["kind"] == "original" else None
         rec["repeats_removed"] = drop_repeats(c, resp, qt)
         orig, touched = [(copy.deepcopy(d), d) for d in resp["differential"]], {}
@@ -637,7 +648,7 @@ def rewrite_case(job: dict, llm) -> dict:
         if must:
             for d in resp["differential"]:
                 d["working"] = _is(d["name"], must)
-        anchoring(c, resp, text, article, llm, rec)
+        anchoring(c, resp, text, article, llm, rec, [f"it argued about another diagnosis; the working diagnosis is {wd}"] if stale else ())
         flags(c, resp, text, article, llm, rec)
         for k in range(REPAIRS + 1):
             probs, pair = _final(c, job, resp, qt, r, case, text, article, orig, touched, rec)

@@ -143,6 +143,11 @@ class Book:
                 out.setdefault(c, t)
         return list(out.items())[:k]
 
+    def label(self, code: str, text: str) -> str:
+        """The official title, plus the index wording when it says something else."""
+        t = self.title.get(code, text)
+        return t if text.lower() == t.lower() else f"{t} (index: {text})"
+
     def confirmed(self, name: str, code: str, case: str = "") -> bool:
         c = str(code or "").strip().upper()
         return self.short(c) != "" and any(o == self.short(c) or o == c[:3] or c == o[:3] for o, _ in self.named(name, case))

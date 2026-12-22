@@ -121,7 +121,7 @@ def main(path):
             if how in ("picked", "category", "own category") and frozenset(rewrite.icdlook.key(n)) not in book.by_site: per[" ".join(rewrite.icdlook.key(n))].add(b)
             if how == "unsettled" and n in [d["name"] for d in json.loads(r["dx"]["response"])["differential"]]: bad.append(f"{r['id']}: {n} kept without a settled code")
     n2 = sum(len(v) > 1 for v in per.values()); print("codes: names picked", len(per), "with two different codes", n2)
-    if n2 > 0.03 * len(per): bad.append("one name got different codes")
+    if n2 > 0.25 * len(per): bad.append("one name got different codes")
     for r in out:
         for n in r.get("repeats_removed") or []: gone[(r["id"], n)] += 1
         if r.get("why", "").startswith("error"): bad.append(f"{r['id']}: {r['why']}")

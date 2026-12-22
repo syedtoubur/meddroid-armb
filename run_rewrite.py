@@ -111,7 +111,7 @@ if kept() and (SMOKE or not FAILS):
     for k in ("other patient's flag refused", "general advice refused", "other patient's reason refused"):
         if ctl[k][1] >= 5 and ctl[k][0] < 0.8 * ctl[k][1]: fail(f"the reviewer is not reliable enough: {k} {ctl[k][0]}/{ctl[k][1]}")
     R1 = kept(); I1 = each(lambda r: reviewer.review_answer(J[r["id"]], r, ask), R1); todo = [(r, i) for r, i in zip(R1, I1) if i]
-    ROUNDS_LOG.append({"answers": len(R1), "refused answers": len(todo), "refused parts": dict(collections.Counter(("no flag, but danger" if n is None and p == "flags" else p) for _, i in todo for p, n, _w in i))})
+    ROUNDS_LOG.append({"answers": len(R1), "refused answers": len(todo), "refused parts": dict(collections.Counter(("no flag, but danger" if n is None and p == "flags" else "same disease twice" if p == "entry" else p) for _, i in todo for p, n, _w in i))})
     print("REVIEW 1", json.dumps(ROUNDS_LOG[-1]), flush=True)
     for r, i in todo: r["log"].append({"step": "reviewer", "problems": [w for _, _, w in i]}); r["review1"] = i
     if todo:

@@ -78,7 +78,7 @@ DUMMY_QT = json.dumps({"questions": [{"text": "Placeholder question?", "effects"
 
 VAGUE = {"tumor", "tumour", "mass", "masses", "lesion", "lesions", "infection", "other", "unknown", "neoplasm", "cancer",
          "malignancy", "inflammation", "nodule", "nodules", "growth", "abnormality", "disease", "disorder", "syndrome",
-         "pain", "fever", "swelling", "cyst", "effusion"}
+         "pain", "fever", "swelling", "cyst", "effusion", "malignant", "benign", "dysplasia"}
 FILLER = re.compile(r"^\s*does not clearly explain|consistent with|\bsupports?\b|suggestive of|in keeping with", re.I)
 BACKGROUND = re.compile(r"(?:history of|known|underlying|longstanding|long-standing|diagnosed with|treated for|on treatment for|patient with|"
                         r"background of|past medical history|with a history)\W+(?:\w+\W+){0,6}?$", re.I)
@@ -178,7 +178,7 @@ TRUTH_MSG = "the most likely diagnosis must be among the first entries"
 
 
 def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, article: str = "", truth_max_rank: int = 1,
-             hide_truth: bool = False, wd_right: bool | None = None, null_anchor: bool = False, code_ok: set = frozenset()) -> list:
+             hide_truth: bool = False, wd_right: bool | None = None, null_anchor: bool = False, code_ok: set = frozenset(), anchor_overlap: float = 0.5) -> list:
     """full=True: all checks (training data). Model outputs on val are scored by metrics(), not this.
     article: privileged text whose 6-word phrases must not appear unless the case has them too.
     truth_max_rank: 1 = confirmed diagnosis first (hinted answers); 3 = top 3 is enough (unhinted answers).
@@ -334,7 +334,7 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
         if d["against"].strip() and g.overlap(d["against"], REASON_WORDS | words(d["name"]) | set(d["name"].lower().split())) < 0.5:
             p.append(f"'against' for {d['name']!r} uses words that are not in the CASE; base it on a CASE fact")
     dx_words = {w for d in out["differential"] for w in d["name"].lower().split()}
-    if out.get("anchoring") and g.overlap(out["anchoring"]["text"], REASON_WORDS | dx_words) < 0.5:
+    if out.get("anchoring") and g.overlap(out["anchoring"]["text"], REASON_WORDS | dx_words) < anchor_overlap:
         p.append("anchoring text uses words that are not in the CASE; base it on CASE facts")
     if wd and not any(d["working"] for d in out["differential"]):
         p.append(f"the working diagnosis {wd!r} must be in the differential with \"working\": true")

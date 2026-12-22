@@ -6,17 +6,17 @@ it enters the training data. It never sees the confirmed diagnosis.
 """
 from __future__ import annotations
 
-import json
 import random
 
 import meddroid_eval as M
 from armb import official_case
-from rewrite import FLAG_REVIEW, REJ_REVIEW, SUP_REVIEW
+from judge import PROMPT as SAME_PROMPT
+from rewrite import FLAG_REVIEW, REJ_REVIEW, SUP_REVIEW, _protected
 
 REPO, FILE = "bartowski/baichuan-inc_Baichuan-M2-32B-GGUF", "baichuan-inc_Baichuan-M2-32B-Q4_K_M.gguf"
 NONE_REVIEW = ("YES", "NO"), """A colleague says the CASE below has NO red flag: nothing that must change what the doctor does TODAY.
-YES: there is a real danger for this patient that needs same-day action, a medicine that must be stopped or changed now, or a planned test or drug that would be dangerous, and the CASE itself shows it.
-NO: there is none, or only general advice, or things that can wait."""
+YES: the CASE itself shows one of these: a life, organ, limb or sight in danger within hours, a dangerous lab value or vital sign, active serious bleeding or infection, a medicine that must be stopped now, or a planned test or drug that would harm this patient.
+NO: anything that can wait a day. A mass, a possible cancer, a biopsy, a scan, a referral or "urgent evaluation" without one of the dangers above is NO."""
 
 
 def make(complete):
@@ -31,6 +31,12 @@ def make(complete):
             return lab, ""
         q = p + lab + "<|im_end|>\n<|im_start|>user\nWhy? One sentence of at most 25 words, using only facts of the CASE.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
         return lab, " ".join(complete(q, 60, 0.0, stop=stop + ["\n"])["content"].split())
+
+    def same(a, b):
+        """The tested judge question: is b the same disease as a, or only a broader or narrower name of it?"""
+        p = f"<|im_start|>user\n{SAME_PROMPT.format(truth=a, name=b)}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        return complete(p, 8, 0.0, stop=stop, grammar='root ::= "SAME" | "SPECIFIC" | "CATEGORY" | "NO"')["content"].strip()
+    ask.same = same
     return ask
 
 
@@ -47,6 +53,17 @@ def review_answer(job, rec, ask) -> list:
         rec["log"].append({"step": "reviewer", "item": "no red flag", "verdict": lab, "why": why})
         if lab == "YES":
             out.append(("flags", None, f"an independent reviewer sees a danger for today: {why}"))
+    diff = rec["new"]["differential"]; gone = set()          # one disease under two names; only pairs with neighbouring codes are asked
+    for i in range(len(diff)):
+        for j in range(i):
+            a, b = diff[j], diff[i]
+            if i in gone or j in gone or a["icd10"][:2] != b["icd10"][:2]:
+                continue
+            free = [k for k in (i, j) if not _protected(c, diff[k])]
+            lab = ask.same(a["name"], b["name"]) if free else "NO"
+            if lab != "NO":
+                gone.add(free[0]); rec["log"].append({"step": "reviewer", "item": f"{a['name']} / {b['name']}", "verdict": lab})
+                out.append(("entry", diff[free[0]]["name"], f"it is the same disease as {diff[i + j - free[0]]['name']!r}, or only a broader or narrower name of it ({lab})"))
     if c["scenario"] != "none":
         want = c["scenario"] == "right"
         t = rec["new"]["anchoring"]["text"]
@@ -71,6 +88,7 @@ def controls(items, ask, n=20, seed=3) -> dict:
     rate("other patient's flag refused", [(FLAG_REVIEW, txt(j), "RED FLAG: " + f[i - 1][1]["flag_detail"][0]["text"]) for i, (j, _) in enumerate(f)], ("GENERIC", "WRONG"))
     adv = ["Monitor for fever or signs of infection.", "Perform a biopsy to confirm the diagnosis.", "Check the full blood count at the next visit.", "Follow up if symptoms get worse."]
     rate("general advice refused", [(FLAG_REVIEW, txt(j), "RED FLAG: " + adv[i % 4]) for i, (j, _) in enumerate(f)], ("GENERIC", "WRONG"))
+    rate("danger seen in cases with an accepted flag", [(NONE_REVIEW, txt(j), "Is there such a danger?") for j, _ in f], ("YES",))
     why = lambda j, t: f"WORKING DIAGNOSIS: {j['case']['wd']}\nREASON: {t}"  # noqa: E731
     rate("own rejection accepted", [(REJ_REVIEW, txt(j), why(j, x["new"]["anchoring"]["text"])) for j, x in r], ("VALID",))
     rate("other patient's reason refused", [(REJ_REVIEW, txt(j), why(j, r[i - 1][1]["new"]["anchoring"]["text"])) for i, (j, _) in enumerate(r)], ("WEAK", "WRONG"))
