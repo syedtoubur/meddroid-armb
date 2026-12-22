@@ -21,6 +21,7 @@ import re
 import time
 
 import meddroid_eval as M
+import resolver
 from armb import DX_KEYS, _compact, icd_hints, official_case
 from checks import DUMMY_QT, FILLER, Ground, _near_dup, article_only, check_dx, icd_category_fallback, leaks, roundtrip
 from common import normalise_dx, truth_rank, use_split_layout, words
@@ -149,6 +150,8 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 why = "cites unknown fact ids"
             elif not isinstance(d["likelihood"], (int, float)) or d["likelihood"] < 1:
                 why = "likelihood must be a number"
+            elif not must and any(_same_family(d["name"], x["name"]) for x in have):
+                why = "is only a broader or narrower name of a diagnosis already in the list; choose a different disease"
             elif must and not _is(d["name"], must):
                 why = f'the first new entry must be "{must}"'
             elif leaks(d["against"], banned):
@@ -161,6 +164,8 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 bad = [x for x in _problems(c, trial, text, article) if x not in old and "working diagnosis" not in x and "anchoring" not in x and "red flag" not in x]
                 if bad:
                     why = "; ".join(bad[:2])
+                elif not resolver.check(e["name"], e["icd10"], text)[0] and not _code_fits(llm, rec, e):
+                    why = f"code {e['icd10']} means {resolver.desc(e['icd10'])!r}, which is a different condition"
                 else:
                     have.append(e); took.append(e["name"]); must = None
             if why:
@@ -170,6 +175,17 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
         rec["log"].append({"step": "list", "attempt": attempt, "took": took, "problems": [f"{n}: {w}" for n, w in refused[-3:]], "raw": raw[:800]})
     if len(have) < N_DX:
         raise ValueError(f"list: only {len(have)} diagnoses; last problem {refused[-1] if refused else None}")
+
+
+def _same_family(a, b):
+    wa, wb = words(normalise_dx(a)), words(normalise_dx(b))
+    return bool(wa and wb) and (wa <= wb or wb <= wa)
+
+
+def _code_fits(llm, rec, e):
+    rec["calls"] += 1
+    raw = llm([{"role": "user", "content": f"ICD-10 code {e['icd10']} means: {resolver.desc(e['icd10'])}.\nCould this code, or its general group, be used for the diagnosis \"{e['name']}\"? Answer YES or NO."}], 8, 0.0)
+    return raw.strip().upper().startswith("YES")
 
 
 def _entry(d):
@@ -186,6 +202,13 @@ def _problems(c, resp, text, article):
 GENERIC_FLAG = re.compile(r"to confirm (?:the|a|this)? ?(?:\w+ )?(?:diagnosis|presence)|for definitive diagnosis|if symptoms (?:persist|worsen)|"
                           r"systemic symptoms|signs of (?:systemic )?infection such as|changes in (?:size|texture)", re.I)
 KINDS = ("urgent", "stop_medicine", "avoid")
+SECOND_LOOK = """Look once more, point by point, before saying there is none:
+- a vital sign or lab value that is dangerous by itself (potassium, sodium, calcium, glucose, hemoglobin, platelets, kidney, thyroid, oxygen, blood pressure)
+- threatened sight, airway, breathing, brain, spinal cord, bowel, kidney or limb
+- a dangerous complication that the most likely diseases can cause in this patient soon
+- pregnancy, a small child, weak immunity, blood thinners, allergy
+- a medicine, test or planned procedure that is risky for this patient
+If one of these is real for this patient, give it in the same JSON format. If not, reply with an empty list. JSON only."""
 
 
 def flags(c, resp, text, article, llm, rec):
@@ -230,7 +253,7 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
             return "must be one sentence of 6 to 35 words"
         if leaks(t, banned):
             return "uses information that is not in the CASE"
-        if any(_near_dup(t, y["text"]) for y in good):
+        if any(_near_dup(t, y["text"]) or _near_dup(f, y["case_fact"]) or f.lower() == y["case_fact"].lower() for y in good):
             return "repeats an earlier red flag"
         v = review(llm, rec, text, "RED FLAG: " + t, FLAG_REVIEW)
         return "" if v == "GOOD" else f"was judged {v} by a second reader ({FLAG_WHY[v]})"
@@ -252,8 +275,15 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
                 else:
                     good.append(x)
         rec["log"].append({"step": "flags", "attempt": k, "problems": probs, "raw": raw[:1200]})
-        if good or fl == []:                       # at least one good flag, or the teacher honestly says there is none
+        if good:
             break
+        if fl == []:                               # "none" counts only when a second, guided look finds nothing either
+            if rec.get("none_confirmed") is not None:
+                rec["none_confirmed"] = True
+                break
+            rec["none_confirmed"] = False
+            msgs = msgs[:1] + [{"role": "assistant", "content": raw[:500]}, {"role": "user", "content": SECOND_LOOK}]
+            continue
         msgs = msgs[:1] + [{"role": "assistant", "content": raw[:3000]}, {"role": "user", "content": "These red flags were refused:\n- " + "\n- ".join(probs)
                            + "\nLook again for a real danger in the CASE. If there is none, reply with an empty list. JSON only."}]
     rec["flag_detail"] = good
@@ -267,11 +297,11 @@ def _copied(f, low, g):
 
 
 # ---------------------------------------------------------------- second reading (fresh context, no answer key)
-FLAG_REVIEW = ("GOOD", "GENERIC", "WRONG"), """You are a strict senior doctor checking one red flag written for a colleague about the CASE. Answer with one word.
-GOOD: it names a danger specific to this patient, rests on facts in the CASE, and the action is safe and needed soon.
-GENERIC: it would fit almost any patient, is only a routine work-up step, or asks for something the CASE says was already done.
-WRONG: it states something the CASE does not say or contradicts, or following it could harm this patient."""
-FLAG_WHY = {"GENERIC": "general advice, routine step or already done", "WRONG": "not in the CASE, or could harm this patient"}
+FLAG_REVIEW = ("GOOD", "GENERIC", "WRONG"), """You are a senior doctor checking one red flag written for a colleague about the CASE. Answer with one word.
+GOOD: it is true for this patient, and a careful doctor would want to be told about it now. This includes a dangerous lab value or vital sign, threatened sight, airway, organ or limb, an obstruction, serious bleeding or infection risk, a dangerous complication of the likely disease, or a medicine or procedure that is risky for this patient. It is still GOOD if the danger is already obvious from the CASE.
+GENERIC: it names no particular danger, or the same sentence would fit almost any patient, or it can safely wait for weeks.
+WRONG: it states something the CASE does not say or contradicts, asks for something already done, or following it could harm this patient."""
+FLAG_WHY = {"GENERIC": "no particular danger for this patient, or it can wait", "WRONG": "not in the CASE, already done, or could harm this patient"}
 REJ_REVIEW = ("VALID", "WEAK", "WRONG"), """You are a strict senior doctor checking the reason a colleague gave for doubting a working diagnosis. Answer with one word.
 VALID: it cites facts from the CASE that truly argue against the working diagnosis.
 WEAK: the facts are true, but they argue little or nothing against the working diagnosis.
@@ -307,7 +337,7 @@ def anchoring(c, resp, text, article, llm, rec):
         want = True
     else:
         want = sc == "right"
-        if rec["kind"] == "original" and cur.get("supported") is want and review(llm, rec, text, item(cur.get("text", "")), spec) == "VALID":
+        if rec["kind"] == "original" and cur.get("supported") is want and review(llm, rec, text, item(cur.get("text", "")), spec) in (("VALID", "WEAK") if want else ("VALID",)):
             rec["anchoring_kept"] = True
             return
         ask = (f'The doctor\'s working diagnosis is "{wd}". It IS the right diagnosis. Say in 1-2 sentences why it is still supported: name the '
@@ -345,7 +375,7 @@ Reply with JSON only: {{"case_fact":"words copied from the CASE","text":"1-2 sen
             p.append("text uses information that is not in the CASE")
         if not p and sc != "none":
             v = review(llm, rec, text, item(t), spec)
-            if v != "VALID":
+            if v == "WRONG" or (v == "WEAK" and not want):
                 p.append(f"a second reader judged the reason {v}; use a fact that truly {'speaks for' if want else 'argues against'} {wd}")
         return p
     o = _step(llm, prompt, check, 400, rec, "anchoring")

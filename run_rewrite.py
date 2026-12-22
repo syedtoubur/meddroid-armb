@@ -1,5 +1,5 @@
 # Phase 2 data on Kaggle T4 x2: the teacher (same MedGemma 2 file as before) rewrites its kept answers (rewrite.py).
-# RW_SMOKE=1: 16 jobs covering every kind, full path, prints old/new answers and FAIL: lines. RW_SHARD / RW_NSHARD split the full run.
+# RW_SMOKE=1: 24 jobs covering every kind, full path, prints old/new answers and FAIL: lines. RW_SHARD / RW_NSHARD split the full run.
 import collections, fnmatch, glob, hashlib, json, os, re, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -28,6 +28,8 @@ if SMOKE:
     groups = [[j for j in S("none") if n(j) == 3][:1], [j for j in S("none") if n(j) == 4][:1], [j for j in S("wrong") if sup(j)][:2], [j for j in S("wrong") if not sup(j)][:3],
               S("right")[:3], [j for j in O if j["wd_dropped"]][:2], [j for j in jobs if j["key"].endswith("twin-right")][:2], [j for j in jobs if j["key"].endswith("twin-wrong")][:2]]
     jobs = [j for g in groups for j in g]
+    seen = {j["key"] for j in jobs}                      # + 8 more ordinary answers, to see how often "none" is used
+    jobs += [j for j in O if j["key"] not in seen][20:28]
 else:
     jobs = jobs[int(os.environ.get("RW_SHARD", "0"))::int(os.environ.get("RW_NSHARD", "1"))]
 print("to do", len(jobs), flush=True)
