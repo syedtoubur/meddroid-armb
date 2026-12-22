@@ -37,3 +37,8 @@ Credits: MedCaseReasoning (zou-lab, MIT); MedGemma (Google, HAI-DEF terms); pric
 8. The exported GGUF must contain the Gemma chat template.
 9. Decision rule fixed in advance (`compare.py`): top-5 with doctor-like matching, format gate 98%, McNemar test.
 10. Open-model judge on disputed matches (`judge.py`).
+
+## Second teacher test: Baichuan-M3-235B (22 Dec)
+`run_m3.py` runs Baichuan-M3-235B (Apache 2.0 weights, llama.cpp, experts partly in normal RAM) on one Colab A100 80 GB. It writes
+the 10 cases in `m3_cases10.json` (the same as MedGemma 2's rewrite test) with the same checks, plus a short judging brief that only
+the teacher sees. Baichuan's hosted API is not used: its terms do not allow training on the outputs.

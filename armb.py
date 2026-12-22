@@ -159,7 +159,8 @@ def _ask(llm, prompt: str, check, max_tokens: int, temp: float, rec: dict, tag: 
     return None, probs
 
 
-def gen_case(c: dict, llm, temp: float = 0.3) -> dict:
+def gen_case(c: dict, llm, temp: float = 0.3, wd_right: bool | None = None) -> dict:
+    """wd_right: is the given working diagnosis the right one? None = the old word match (first data set)."""
     t0 = time.time()
     rec = {"id": c["id"], "scenario": c["scenario"], "truth": c["truth_norm"], "wd": c.get("wd"), "status": "drop",
            "calls": 0, "log": []}
@@ -170,13 +171,13 @@ def gen_case(c: dict, llm, temp: float = 0.3) -> dict:
     try:
         # 1) unhinted first (plan change 2): keep it if the confirmed diagnosis is in its top 3 and it passes the checks
         dx_txt, probs = _ask(llm, public_rules() + M.p_dx(text),
-                             lambda t: check_dx(t, case, c["truth_norm"], article=article, truth_max_rank=3, hide_truth=True),
+                             lambda t: check_dx(t, case, c["truth_norm"], article=article, truth_max_rank=3, hide_truth=True, wd_right=wd_right),
                              1600, temp, rec, "dx_unhinted", post=post_dx, case_txt=text,
                              abort=lambda ps: any(p == TRUTH_MSG or "anchoring.supported" in p for p in ps))
         rec["provenance"] = "unhinted"
         if dx_txt is None:
             # 2) hinted: the answer key and the clinicians' alternatives are given (STaR-style rescue)
-            dx_txt, probs = _ask(llm, privileged_dx(c) + M.p_dx(text), lambda t: check_dx(t, case, c["truth_norm"], article=article),
+            dx_txt, probs = _ask(llm, privileged_dx(c) + M.p_dx(text), lambda t: check_dx(t, case, c["truth_norm"], article=article, wd_right=wd_right),
                                  1600, temp, rec, "dx", post=post_dx, case_txt=text)
             rec["provenance"] = "hinted"
         if dx_txt is None:

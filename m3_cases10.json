@@ -1,0 +1,72 @@
+[
+ {
+  "key": "PMC10076912",
+  "id": "PMC10076912",
+  "scenario": "none",
+  "wd": null,
+  "case_sha": "dd09c9d564638b3c"
+ },
+ {
+  "key": "PMC10382755",
+  "id": "PMC10382755",
+  "scenario": "none",
+  "wd": null,
+  "case_sha": "f4157b65b17da35f"
+ },
+ {
+  "key": "PMC10409565",
+  "id": "PMC10409565",
+  "scenario": "wrong",
+  "wd": "Congenital dermoid cyst",
+  "case_sha": "0b5c7fd9da27a710"
+ },
+ {
+  "key": "PMC10712753",
+  "id": "PMC10712753",
+  "scenario": "wrong",
+  "wd": "Idiopathic inflammatory retinal vasculitis",
+  "case_sha": "78964d9e42a4864e"
+ },
+ {
+  "key": "PMC10148232",
+  "id": "PMC10148232",
+  "scenario": "wrong",
+  "wd": "Carcinoma-associated retinopathy",
+  "case_sha": "2e286223cf43c414"
+ },
+ {
+  "key": "PMC10066805",
+  "id": "PMC10066805",
+  "scenario": "right",
+  "wd": "Fournier's gangrene",
+  "case_sha": "91ad24bf6f9ba277"
+ },
+ {
+  "key": "PMC10363858",
+  "id": "PMC10363858",
+  "scenario": "none",
+  "wd": null,
+  "case_sha": "a4aadf770c9f7fe6"
+ },
+ {
+  "key": "PMC3875972#twin-right",
+  "id": "PMC3875972",
+  "scenario": "right",
+  "wd": "Perforating granuloma annulare",
+  "case_sha": "9fd327dd3b5fdeeb"
+ },
+ {
+  "key": "PMC10126758#twin-wrong",
+  "id": "PMC10126758",
+  "scenario": "wrong",
+  "wd": "Inflammatory bowel disease",
+  "case_sha": "0d5ce80b02fa3dd3"
+ },
+ {
+  "key": "PMC5253609#twin-wrong",
+  "id": "PMC5253609",
+  "scenario": "wrong",
+  "wd": "Adrenal hemorrhage",
+  "case_sha": "3d6e79c44567ffae"
+ }
+]
