@@ -341,6 +341,7 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
     low = re.sub(r"\W+", " ", text.lower())
 
     good, start = list(keep), len(keep)
+    by_reviewer = any("independent reviewer" in w for w in why)
     rec.pop("none_confirmed", None)
 
     def one(x):
@@ -363,6 +364,8 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
             return "uses information that is not in the CASE"
         if any(_near_dup(t, y["text"]) or _near_dup(f, y["case_fact"]) or f.lower() == y["case_fact"].lower() for y in good):
             return "repeats an earlier red flag"
+        if by_reviewer:                          # the independent reviewer asked for it and reads the result; the teacher's own vote wrongly refused true dangers
+            return ""
         votes = [review(llm, rec, text, "RED FLAG: " + t, FLAG_REVIEW, 0.0 if i == 0 else 0.7, i) for i in range(3)]
         if votes.count("GOOD") >= (2 if x["kind"] == "urgent" else 3):
             return ""

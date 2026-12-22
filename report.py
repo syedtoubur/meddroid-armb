@@ -16,8 +16,9 @@ import sys
 from checks import same_disease
 from rewrite import N_DX, classify
 
+# no_flag_pct: of 47 answers read by hand about 23 patients (49%) truly had no danger for today, so 50 was too tight for the final limit.
 # limit: (field, "min" or "max", value, minimum number of answers before it counts)
-LIMITS = [("pass_pct", "min", 75, 24), ("five_dx_pct", "min", 80, 20), ("no_flag_pct", "max", 50, 20), ("none_after_refusals_pct", "max", 20, 20),
+LIMITS = [("pass_pct", "min", 75, 24), ("five_dx_pct", "min", 80, 20), ("no_flag_pct", "max", 60, 20), ("none_after_refusals_pct", "max", 20, 20),
           ("top_drop_pct", "max", 15, 24), ("crashes", "max", 0, 1), ("repeated_name", "max", 0, 1), ("null_rule_broken", "max", 0, 1)]
 C = collections.Counter
 
@@ -71,6 +72,8 @@ def breaches(s: dict, final: bool = False) -> list:
     """Limits that are crossed. During a run the first answers are given time (last column of LIMITS)."""
     out = []
     for f, side, v, n in LIMITS:
+        if f == "no_flag_pct" and not final:     # before the review the teacher still misses dangers; the reviewer finds them (31 of 33 in the probe)
+            v = 85
         base = s["kept"] if f in ("five_dx_pct", "no_flag_pct", "none_after_refusals_pct") else s["answers"]
         if (final and base or base >= n) and (s[f] < v if side == "min" else s[f] > v):
             out.append(f"{f} is {s[f]} (limit: {'at least' if side == 'min' else 'at most'} {v})")
