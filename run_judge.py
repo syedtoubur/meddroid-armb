@@ -40,7 +40,10 @@ CONTROLS = [
     ("Myocardial infarction", "Pulmonary embolism", "NO"), ("Sarcoidosis", "Tuberculosis", "NO"), ("Crohn's disease", "Ulcerative colitis", "NO"),
     ("Hypothyroidism", "Hyperthyroidism", "NO"), ("Bacterial meningitis", "Viral meningitis", "NO"),
     ("Hemolytic uremic syndrome", "Thrombotic thrombocytopenic purpura", "NO"), ("Acute appendicitis", "Acute cholecystitis", "NO"),
-    ("Papillary thyroid carcinoma", "Medullary thyroid carcinoma", "NO"), ("Nocardiosis", "Infection", "NO"), ("Angiosarcoma", "Benign lesion", "NO")]
+    ("Papillary thyroid carcinoma", "Medullary thyroid carcinoma", "NO"), ("Nocardiosis", "Infection", "NO"), ("Angiosarcoma", "Benign lesion", "NO"),
+    ("Giant cutaneous squamous cell carcinoma", "Squamous cell carcinoma", "CATEGORY"), ("Recurrent pediatric pleomorphic adenoma", "Pleomorphic adenoma", "CATEGORY"),
+    ("Drug-induced acute pancreatitis", "Acute pancreatitis", "CATEGORY"), ("Acute promyelocytic leukemia", "Acute myeloid leukemia", "CATEGORY"),
+    ("Drug-induced acute pancreatitis", "Pancreatic cancer", "NO"), ("Osteosarcoma", "Osteoid osteoma", "NO")]
 FAILS = []
 
 

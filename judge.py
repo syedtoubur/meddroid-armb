@@ -23,11 +23,13 @@ SPECIFIC: the candidate is NARROWER. It is the confirmed disease plus extra deta
   Confirmed "Pneumonia", candidate "Lobar pneumonia" -> SPECIFIC
 CATEGORY: the candidate is BROADER. It names a disease group that the confirmed disease belongs to, so every patient with the confirmed disease has the candidate.
   Confirmed "Lobar pneumonia", candidate "Pneumonia" -> CATEGORY
+  Also CATEGORY: the same disease with a detail of the confirmed name left out (age group, size, site, cause, grade or stage).
+  Confirmed "Severe juvenile idiopathic scoliosis", candidate "Scoliosis" -> CATEGORY
 NO: anything else. This includes a different disease in the same organ, a different subtype of the same group, a disease that only shares symptoms or a cause, a complication, a symptom, and vague words such as "infection", "tumor", "benign lesion" or "other".
   Confirmed "Gout", candidate "Septic arthritis" -> NO
   Confirmed "Lobar pneumonia", candidate "Aspiration pneumonia" -> NO
 
-Check the direction: narrower candidate = SPECIFIC, broader candidate = CATEGORY. If unsure whether they are the same disease, answer NO.
+Check the direction: narrower candidate = SPECIFIC, broader candidate = CATEGORY.
 
 Confirmed: "{truth}"
 Candidate: "{name}"
