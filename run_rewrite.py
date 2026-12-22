@@ -126,7 +126,7 @@ if kept() and (SMOKE or not FAILS):
             if len(fl) == len(i) and len(fl) < len(r["flag_detail"]): rewrite.drop_flags(J[r["id"]], r, fl); n["a red flag taken out"] += 1
             elif len(fl) == len(i) and ask(reviewer.NONE_REVIEW, reviewer.M.case_text(rewrite.official_case(J[r["id"]]["case"])), "Is there such a danger?", why=False)[0] == "NO":
                 rewrite.drop_flags(J[r["id"]], r, fl); n["no red flag left, none needed"] += 1
-            else: r.update(status="drop", why="reviewer, second time: " + i[0][2]); r.pop("qt", None); r.pop("dx", None); n["dropped"] += 1
+            else: r.update(status="drop", why="reviewer, second time: " + i[0][2], held={"dx": r.pop("dx", None), "qt": r.pop("qt", None)}); n["dropped"] += 1
         ROUNDS_LOG.append(dict(n) | {"dropped during the repair": len(todo) - len(R2)}); print("REVIEW 2", json.dumps(ROUNDS_LOG[-1]), flush=True)
 srv.terminate(); sec = time.time() - t1
 with open(f"{W}/rewrite_final.jsonl", "w") as fo:

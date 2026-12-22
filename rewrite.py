@@ -126,7 +126,8 @@ def settle_code(c, d, text, llm, rec) -> bool:
     if b.allowed(old or "R", text) and resolver.valid(old) and (b.confirmed(name, old, text) or (any(k[:3] == old[:3] for k, _ in named) and resolver.check(name, old, text)[0])):
         ok.add((name, old)); rec["codes"].append((name, old, old, "official")); return True
     first = b.options(name, text, 1)
-    if first and first[0][0] == b.short(old) and resolver.check(name, old, text)[0]:      # word check and index search agree
+    nk, fk = set(icdlook.key(name)), set(icdlook.key(first[0][1])) if first else set()
+    if first and first[0][0] == b.short(old) and nk <= fk and len(fk - nk) <= 1 and resolver.check(name, old, text)[0]:      # word check and index search agree
         ok.add((name, old)); rec["codes"].append((name, old, old, "official")); return True
     ck = (" ".join(icdlook.key(name)), c["id"])         # the same patient's twin gets the same code
     if ck not in _PICKS:

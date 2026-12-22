@@ -15,8 +15,8 @@ from rewrite import FLAG_REVIEW, REJ_REVIEW, SUP_REVIEW, _protected
 
 REPO, FILE = "bartowski/baichuan-inc_Baichuan-M2-32B-GGUF", "baichuan-inc_Baichuan-M2-32B-Q4_K_M.gguf"
 NONE_REVIEW = ("YES", "NO"), """A colleague says the CASE below has NO red flag: nothing that must change what the doctor does TODAY.
-YES: the CASE itself shows one of these: a life, organ, limb or sight in danger within hours, a dangerous lab value or vital sign, active serious bleeding or infection, a medicine that must be stopped now, or a planned test or drug that would harm this patient.
-NO: anything that can wait a day. A mass, a possible cancer, a biopsy, a scan, a referral or "urgent evaluation" without one of the dangers above is NO."""
+YES: the CASE shows a danger that a careful doctor acts on today. Examples: hemoglobin 2.6 g/dL; severe hyperthyroidism; a nerve root, spinal cord, airway or eye under pressure; new loss of vision; a blocked kidney, bowel or vessel; bacteria in a joint or in the blood; a medicine that must be stopped; a planned test or operation that would harm this patient.
+NO: it can wait a few days. Examples: a mass or a possible cancer that needs a biopsy or a scan, in a patient who is otherwise stable; a chronic complaint; a skin lesion; mild laboratory changes; general advice."""
 
 
 def make(complete):
