@@ -75,6 +75,15 @@ elif not SMOKE:
     run_batch(jobs[GATE:])
 srv.terminate(); sec = time.time() - t1
 ok = [r for r in done if r["status"] == "ok"]
+# the two habits every training answer must show: different diagnoses, and null when there is no working diagnosis to check
+from checks import same_disease
+def _final(r): return json.loads(r["dx"]["response"])
+rep = [r["id"] for r in ok if len({d["name"].lower() for d in _final(r)["differential"]}) < len(_final(r)["differential"])]
+fam = [r["id"] for r in ok if any(same_disease(a["name"], b["name"]) for i, a in enumerate(_final(r)["differential"]) for b in _final(r)["differential"][:i])]
+nul = [r["id"] for r in ok if (_final(r)["anchoring"] is None) != (r["scenario"] == "none")]
+if rep: fail(f"repeated diagnosis in {rep[:5]}")
+if nul: fail(f"anchoring must be null exactly when there is no working diagnosis: {nul[:5]}")
+print(f"HABITS: {len(ok)} answers, same-disease pairs left (both needed) {len(fam)}, 5 diagnoses in {sum(len(_final(r)['differential']) == 5 for r in ok)}, old repeats taken out {sum(len(r.get('repeats_removed') or []) for r in done)}", flush=True)
 with open(f"{W}/train_pairs_armC.jsonl", "w") as fo:
     for r in ok:
         for k in ("dx", "qt"):

@@ -92,6 +92,31 @@ def _near_dup(a: str, b: str) -> bool:
     return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.8
 
 
+# "same disease" test for the list: one name is only a broader or narrower form of the other
+NEUTRAL = {"of", "the", "a", "an", "and", "with", "in", "on", "to", "due", "by", "type", "disease", "disorder", "syndrome", "acute", "chronic",
+           "primary", "secondary", "possible", "probable", "suspected", "early", "late", "severe", "mild", "left", "right", "bilateral",
+           "tumor", "tumour", "tumors", "mass", "neoplasm", "lesion", "s"}
+MALIGNANT = {"cancer", "carcinoma", "malignancy", "malignancies"}
+BENIGN_OR_NOT = MALIGNANT | {"malignant"}
+
+
+def same_disease(a: str, b: str) -> bool:
+    """True for 'Umbilical endometriosis' / 'Endometriosis' and 'Vulvar carcinoma' / 'Vulvar malignancy'.
+    False for 'Adrenocortical adenoma' / 'Adrenocortical carcinoma' and for a disease and its malignant change: those are
+    different answers to the doctor's question. (The official word match drops words such as adenoma and carcinoma, so it
+    called them the same.)"""
+    ra, rb = (re.findall(r"[a-z0-9]+", normalise_dx(x).lower().replace("tumour", "tumor")) for x in (a, b))
+    if ra == rb:
+        return True
+    wa, wb = ({"cancer" if w in MALIGNANT else w for w in r if w not in NEUTRAL} for r in (ra, rb))
+    if not wa or not wb or not (wa <= wb or wb <= wa):
+        return False
+    ma, mb = bool(set(ra) & BENIGN_OR_NOT), bool(set(rb) & BENIGN_OR_NOT)
+    if ma != mb and not set(rb if ma else ra) & {"tumor", "mass", "neoplasm", "lesion"}:
+        return False
+    return True
+
+
 def _is_background(name: str, case_txt: str) -> bool:
     """An alternative that is an already-known condition in the history ('with COPD and diabetes')."""
     low = case_txt.lower()
@@ -153,10 +178,12 @@ TRUTH_MSG = "the most likely diagnosis must be among the first entries"
 
 
 def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, article: str = "", truth_max_rank: int = 1,
-             hide_truth: bool = False, wd_right: bool | None = None) -> list:
+             hide_truth: bool = False, wd_right: bool | None = None, null_anchor: bool = False) -> list:
     """full=True: all checks (training data). Model outputs on val are scored by metrics(), not this.
     article: privileged text whose 6-word phrases must not appear unless the case has them too.
     truth_max_rank: 1 = confirmed diagnosis first (hinted answers); 3 = top 3 is enough (unhinted answers).
+    null_anchor: without a working diagnosis "anchoring" must be null (host, 4 Dec). The first data set filled it in, and the
+    model then argued about working diagnoses nobody gave.
     hide_truth: never name the confirmed diagnosis in a problem message (unhinted path)."""
     raw = M.pick_json(dx_text)
     if not isinstance(raw, dict):
@@ -175,7 +202,10 @@ def check_dx(dx_text: str, case: dict, truth: str | None, full: bool = True, art
         p.append(f"differential has {len(raw_diff)} entries; the harness keeps at most 5")
     if any(f["source"] == "Case" for f in out["facts"]):
         p.append("some differential entries cite fact text or unknown ids instead of fact ids f1, f2, ...")
-    if not out.get("anchoring"):
+    if null_anchor and not case.get("wd"):
+        if "anchoring" not in raw or raw["anchoring"] is not None:
+            p.append("no working diagnosis was given, so anchoring must be null")
+    elif not out.get("anchoring"):
         p.append("anchoring is missing or empty")
     if raw.get("redFlags") and len(out["redFlags"]) != len([x for x in raw["redFlags"] if x]):
         p.append("redFlags contains 'none', an echo of the prompt, or empty items")

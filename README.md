@@ -37,3 +37,11 @@ Credits: MedCaseReasoning (zou-lab, MIT); MedGemma (Google, HAI-DEF terms); pric
 8. The exported GGUF must contain the Gemma chat template.
 9. Decision rule fixed in advance (`compare.py`): top-5 with doctor-like matching, format gate 98%, McNemar test.
 10. Open-model judge on disputed matches (`judge.py`).
+
+## Harness step 1 (22 Dec, branch `harness`)
+- **Lists:** five *different* diagnoses. `checks.same_disease` finds broader/narrower names (endometriosis / umbilical endometriosis) but keeps adenoma and
+  carcinoma apart. Old entries that only repeat another one are taken out, and the question effects are renumbered.
+- **Working-diagnosis check:** `"anchoring": null` when the doctor gave no working diagnosis (host answer, 4 Dec). The first data set filled it in.
+- **Counters:** `metrics.py` reports repeated lists, different diagnoses per case and checks without a working diagnosis; `run_rewrite.py` stops with `FAIL:` if a
+  training answer breaks either rule.
+- **Free test:** `python test_harness.py records.json` (fake teacher; put `meddroid_eval.py` from the competition data set on the path).

@@ -7,7 +7,8 @@
 What changes (approved by Syed, 22 Dec):
   1 lists       : diagnoses are ADDED at the end until there are 5; the existing entries stay word for word.
   2 red flags   : rewritten; each names the danger and a case fact behind it; generic ones are rejected.
-  3 anchoring   : verdict follows the scenario; a rejection must rest on a case fact that really argues against the diagnosis.
+  1b            : an old entry that is only a broader/narrower name of a better-ranked one is taken out first.
+  3 anchoring   : null when the doctor gave no working diagnosis (host, 4 Dec). Otherwise the verdict follows the scenario; a rejection must rest on a case fact that really argues against the diagnosis.
                   An existing text is kept when it already passes that review.
   4 twins       : the same patient with the other kind of working diagnosis (right <-> wrong).
 Licence rule: every new sentence comes from the teacher model. This code only builds prompts, checks and merges.
@@ -23,8 +24,8 @@ import time
 import meddroid_eval as M
 import resolver
 from armb import DX_KEYS, _compact, icd_hints, official_case
-from checks import DUMMY_QT, FILLER, Ground, _near_dup, article_only, check_dx, icd_category_fallback, leaks, roundtrip
-from common import normalise_dx, truth_rank, use_split_layout, words
+from checks import DUMMY_QT, FILLER, Ground, _near_dup, article_only, check_dx, icd_category_fallback, leaks, roundtrip, same_disease
+from common import normalise_dx, truth_rank, use_split_layout
 
 ROUNDS = 3          # one answer + 2 fixes per step
 LIST_ROUNDS = 5     # good new entries are kept, only the missing ones are asked for again
@@ -98,6 +99,37 @@ def _facts(resp):
 
 
 # ---------------------------------------------------------------- 1 lists
+def _protected(c, d) -> bool:
+    """The working and the confirmed diagnosis always stay in the list."""
+    return bool(d["working"] or normalise_dx(d["name"]).lower() == normalise_dx(c["truth_norm"]).lower() or (c.get("wd") and _is(d["name"], c["wd"])))
+
+
+def _repeats(c, diff) -> list:
+    """Positions of entries that only repeat another entry in broader or narrower words (the worse-ranked one, or the
+    one that is not protected). Two protected entries are left alone."""
+    out = set()
+    for i in range(len(diff)):
+        for j in range(i):
+            if i in out or j in out or not same_disease(diff[i]["name"], diff[j]["name"]):
+                continue
+            free = [k for k in (i, j) if not _protected(c, diff[k])]
+            if free:
+                out.add(free[0])
+    return sorted(out, reverse=True)
+
+
+def drop_repeats(c, resp, qt) -> list:
+    """Take those entries out of the old answer; the list step then adds different diseases. The question effects point at
+    list numbers, so they are renumbered in qt (the parsed questions/tests answer, None for twins). Returns the names."""
+    gone = []
+    for i in _repeats(c, resp["differential"]):
+        gone.append(resp["differential"].pop(i)["name"])
+        for q in (qt or {}).get("questions", []):
+            for k, m in q["effects"].items():
+                q["effects"][k] = {str(int(n) - (int(n) > i)): v for n, v in m.items() if int(n) != i}
+    return gone
+
+
 def extend(c, resp, text, article, llm, rec, must=None):
     have = resp["differential"]
     if must and len(have) >= N_DX:                       # make room for the working diagnosis: the last entry goes
@@ -150,7 +182,7 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 why = "cites unknown fact ids"
             elif not isinstance(d["likelihood"], (int, float)) or d["likelihood"] < 1:
                 why = "likelihood must be a number"
-            elif not must and any(_same_family(d["name"], x["name"]) for x in have):
+            elif not must and any(same_disease(d["name"], x["name"]) for x in have):
                 why = "is only a broader or narrower name of a diagnosis already in the list; choose a different disease"
             elif must and not _is(d["name"], must):
                 why = f'the first new entry must be "{must}"'
@@ -180,11 +212,6 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
         raise ValueError(f"list: only {len(have)} diagnoses; last problem {refused[-1] if refused else None}")
 
 
-def _same_family(a, b):
-    wa, wb = words(normalise_dx(a)), words(normalise_dx(b))
-    return bool(wa and wb) and (wa <= wb or wb <= wa)
-
-
 def _code_fits(llm, rec, e):
     rec["calls"] += 1
     raw = llm([{"role": "user", "content": f"ICD-10 code {e['icd10']} means: {resolver.desc(e['icd10'])}.\nCould this code, or its general group, be used for the diagnosis \"{e['name']}\"? Answer YES or NO."}], 8, 0.0)
@@ -198,7 +225,7 @@ def _entry(d):
 
 def _problems(c, resp, text, article):
     return check_dx(json.dumps(resp, ensure_ascii=False), official_case(c), c["truth_norm"], article=article, truth_max_rank=3,
-                    wd_right={"right": True, "wrong": False}.get(c["scenario"]))
+                    wd_right={"right": True, "wrong": False}.get(c["scenario"]), null_anchor=True)
 
 
 # ---------------------------------------------------------------- 2 red flags
@@ -337,11 +364,8 @@ def anchoring(c, resp, text, article, llm, rec):
     item = lambda t: f"WORKING DIAGNOSIS: {wd}\nREASON: {t}"  # noqa: E731
     cur = resp.get("anchoring") or {}
     if sc == "none":
-        if not rec["wd_dropped"]:
-            return
-        ask = (f'No working diagnosis was given. Say in 1-2 sentences which facts of the CASE favour the first diagnosis '
-               f'({resp["differential"][0]["name"]}) over the next ones ({resp["differential"][1]["name"]}). Do not mention any working diagnosis.')
-        want = True
+        resp["anchoring"] = None                 # nothing to check: the official answer is null
+        return
     else:
         want = sc == "right"
         if rec["kind"] == "original" and cur.get("supported") is want and review(llm, rec, text, item(cur.get("text", "")), spec) in (("VALID", "WEAK") if want else ("VALID",)):
@@ -382,7 +406,7 @@ Reply with JSON only: {{"case_fact":"words copied from the CASE","text":"1-2 sen
             p.append("text uses information that is not in the CASE")
         trial = copy.deepcopy(resp); trial["anchoring"] = {"supported": want, "text": t}
         p += [x for x in _problems(c, trial, text, article) if x.startswith("anchoring")]
-        if not p and sc != "none":
+        if not p:
             v = review(llm, rec, text, item(t), spec)
             if v == "WRONG" or (v == "WEAK" and not want):
                 p.append(f"a second reader judged the reason {v}; use a fact that truly {'speaks for' if want else 'argues against'} {wd}")
@@ -409,6 +433,10 @@ def rewrite_case(job: dict, llm) -> dict:
             _set_wd(resp, wd)
         if c["scenario"] == "right" and not any(d["working"] for d in resp["differential"]):
             resp["differential"][truth_rank(c["truth_norm"], [d["name"] for d in resp["differential"]]) - 1]["working"] = True
+        qt = json.loads(r["qt"]["response"]) if job["kind"] == "original" else None
+        rec["repeats_removed"] = drop_repeats(c, resp, qt)
+        if rec["repeats_removed"]:
+            old["differential"] = [d for d in old["differential"] if d["name"] not in rec["repeats_removed"]]
         must = wd if wd and not any(d["working"] for d in resp["differential"]) else None
         extend(c, resp, text, article, llm, rec, must)
         if must:
@@ -423,12 +451,15 @@ def rewrite_case(job: dict, llm) -> dict:
             probs.append("exactly one entry must be the working diagnosis" if wd else "no entry may be the working diagnosis")
         if c["scenario"] == "wrong" and resp["differential"][0]["working"]:
             probs.append("the wrong working diagnosis is the first entry")
+        probs += [f"{resp['differential'][i]['name']!r} repeats another entry" for i in _repeats(c, resp["differential"])]
         dx = _compact(resp, DX_KEYS)
         qt_txt = DUMMY_QT
         if job["kind"] == "original":            # the questions/tests answer stays; only the diagnosis list in its prompt grows
             out, _ = roundtrip(case, dx, DUMMY_QT)
             dx_list = "\n".join(f"{i}. {d['name']}" for i, d in enumerate(out["differential"]))
-            qt_txt = r["qt"]["response"]
+            qt_txt = r["qt"]["response"] if not rec["repeats_removed"] else _compact(qt, list(qt))
+            if any(not (q["effects"].get("yes") or q["effects"].get("no")) for q in qt["questions"]):
+                probs.append("a question lost its effects when a repeated diagnosis was taken out")
             rec["qt"] = {"id": c["id"], "kind": "qt", "prompt": M.p_qt(text, dx_list), "response": qt_txt}
         out, vp = roundtrip(case, dx, qt_txt)
         probs += [f"validator: {x}" for x in vp]
