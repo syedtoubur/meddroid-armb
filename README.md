@@ -45,3 +45,10 @@ Credits: MedCaseReasoning (zou-lab, MIT); MedGemma (Google, HAI-DEF terms); pric
 - **Counters:** `metrics.py` reports repeated lists, different diagnoses per case and checks without a working diagnosis; `run_rewrite.py` stops with `FAIL:` if a
   training answer breaks either rule.
 - **Free test:** `python test_harness.py records.json` (fake teacher; put `meddroid_eval.py` from the competition data set on the path).
+
+## Harness step 2 (22 Dec, branch `harness`)
+- **Targeted repair (`rewrite.repair`)**: the final checks return (part, diagnosis or flag number, reason). Only that part is rewritten, with the reason, in up to
+  two rounds. An argument "against" or a red flag is rewritten, a code is picked from official entries, a refused entry is replaced, and a wrong working
+  diagnosis that is ranked first changes places with the confirmed one. An outside reviewer can call the same function.
+- **Report (`report.py`)**: kept / repaired / dropped, repeated error types with an example id, share of 5 diagnoses and of "none". The run stops when a limit is
+  crossed (checked after 24 answers, then every 40). `report.json` is saved with the output.

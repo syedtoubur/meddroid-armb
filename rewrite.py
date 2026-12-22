@@ -10,6 +10,7 @@ What changes (approved by Syed, 22 Dec):
   1b            : an old entry that is only a broader/narrower name of a better-ranked one is taken out first.
   3 anchoring   : null when the doctor gave no working diagnosis (host, 4 Dec). Otherwise the verdict follows the scenario; a rejection must rest on a case fact that really argues against the diagnosis.
                   An existing text is kept when it already passes that review.
+  5 repair      : what the final checks (or a reviewer) refuse is repaired one part at a time; everything else stays as it is.
   4 twins       : the same patient with the other kind of working diagnosis (right <-> wrong).
 Licence rule: every new sentence comes from the teacher model. This code only builds prompts, checks and merges.
 """
@@ -30,6 +31,7 @@ from common import normalise_dx, truth_rank, use_split_layout
 ROUNDS = 3          # one answer + 2 fixes per step
 LIST_ROUNDS = 5     # good new entries are kept, only the missing ones are asked for again
 N_DX = 5
+REPAIRS = 2         # repair rounds after the first complete answer
 
 
 # ---------------------------------------------------------------- jobs
@@ -124,10 +126,15 @@ def drop_repeats(c, resp, qt) -> list:
     gone = []
     for i in _repeats(c, resp["differential"]):
         gone.append(resp["differential"].pop(i)["name"])
-        for q in (qt or {}).get("questions", []):
-            for k, m in q["effects"].items():
-                q["effects"][k] = {str(int(n) - (int(n) > i)): v for n, v in m.items() if int(n) != i}
+        _renumber(qt, lambda n: None if n == i else n - (n > i))
     return gone
+
+
+def _renumber(qt, new):
+    """Question effects point at list numbers: apply new(old number) -> new number, or None when the entry is gone."""
+    for q in (qt or {}).get("questions", []):
+        for k, m in q["effects"].items():
+            q["effects"][k] = {str(new(int(n))): v for n, v in m.items() if new(int(n)) is not None}
 
 
 def extend(c, resp, text, article, llm, rec, must=None):
@@ -172,7 +179,7 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
         raw = llm([{"role": "user", "content": prompt}], 900, 0.3 + 0.1 * attempt)
         o = M.pick_json(raw)
         add = [d for d in (o.get("add") if isinstance(o, dict) and isinstance(o.get("add"), list) else []) if isinstance(d, dict) and d.get("name")]
-        took = []
+        took, seen = [], len(refused)
         for d in add[:k]:
             why = ""
             miss = [q for q in ("icd10", "likelihood", "facts", "against") if not d.get(q)]
@@ -184,6 +191,8 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 why = "likelihood must be a number"
             elif not must and any(same_disease(d["name"], x["name"]) for x in have):
                 why = "is only a broader or narrower name of a diagnosis already in the list; choose a different disease"
+            elif any(same_disease(d["name"], x) for x in rec.get("banned_names", [])):
+                why = "was already refused for this patient; choose a different disease"
             elif must and not _is(d["name"], must):
                 why = f'the first new entry must be "{must}"'
             elif leaks(d["against"], banned):
@@ -207,7 +216,7 @@ Reply with JSON only: {{"add":[{{"name":"condition","icd10":"code","likelihood":
                 refused.append((d["name"], why))
                 if must:
                     break
-        rec["log"].append({"step": "list", "attempt": attempt, "took": took, "problems": [f"{n}: {w}" for n, w in refused[-3:]], "raw": raw[:800]})
+        rec["log"].append({"step": "list", "attempt": attempt, "took": took, "problems": [w for _, w in refused[seen:]], "names": [n for n, _ in refused[seen:]], "raw": raw[:800]})
     if len(have) < N_DX - 1 or must:
         raise ValueError(f"list: only {len(have)} diagnoses; last problem {refused[-1] if refused else None}")
 
@@ -241,7 +250,8 @@ SECOND_LOOK = """Look once more, point by point, before saying there is none:
 If one of these is real for this patient, give it in the same JSON format. If not, reply with an empty list. JSON only."""
 
 
-def flags(c, resp, text, article, llm, rec):
+def flags(c, resp, text, article, llm, rec, keep=(), why=()):
+    """keep: accepted red flags that stay (repair); why: what was refused before and the reason."""
     g, banned = Ground(text), article_only(article, text)
     names = "; ".join(d["name"] for d in resp["differential"][:3])
     base = f"""Write the RED FLAGS for the doctor who has the CASE below in front of them. A red flag is a danger that changes what the doctor does TODAY:
@@ -257,14 +267,16 @@ RULES
 6. Never state a finding, medicine or result that is not in the CASE.
 Diagnoses being considered: {names}
 """
+    told = ("ALREADY ACCEPTED (do not repeat): " + " | ".join(x["text"] for x in keep) + "\n" if keep else "") + _refused(why)
     prompt = base + f"""
-CASE
+{told}CASE
 {text}
 
 Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied from the CASE","danger":"the danger in a few words","text":"one sentence"}}]}}"""
     low = re.sub(r"\W+", " ", text.lower())
 
-    good, empty = [], 0
+    good, start = list(keep), len(keep)
+    rec.pop("none_confirmed", None)
 
     def one(x):
         t, f, dg = (str(x.get(q) or "").strip() for q in ("text", "case_fact", "danger"))
@@ -309,7 +321,7 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
                 else:
                     good.append(x)
         rec["log"].append({"step": "flags", "attempt": k, "problems": probs, "raw": raw[:1200]})
-        if good:
+        if len(good) > start or (keep and fl == []):
             break
         if fl == []:                               # "none" counts only when a second, guided look finds nothing either
             if rec.get("none_confirmed") is not None:
@@ -321,6 +333,7 @@ Reply with JSON only: {{"redFlags":[{{"kind":"urgent","case_fact":"words copied 
         msgs = msgs[:1] + [{"role": "assistant", "content": raw[:3000]}, {"role": "user", "content": "These red flags were refused:\n- " + "\n- ".join(probs)
                            + "\nLook again for a real danger in the CASE. If there is none, reply with an empty list. JSON only."}]
     rec["flag_detail"] = good
+    rec["none_after_refusals"] = not good and not rec.get("none_confirmed")     # "none" only because every try was refused
     resp["redFlags"] = [x["text"].strip() for x in good] or ["none"]      # "none" is the official wording for no red flag
 
 
@@ -357,7 +370,7 @@ def review(llm, rec, text, item, spec, temp=0.0, vote=0):
 
 
 # ---------------------------------------------------------------- 3 anchoring
-def anchoring(c, resp, text, article, llm, rec):
+def anchoring(c, resp, text, article, llm, rec, why=()):
     wd, sc = c.get("wd"), c["scenario"]
     g, banned = Ground(text), article_only(article, text)
     spec = REJ_REVIEW if sc == "wrong" else SUP_REVIEW
@@ -368,7 +381,7 @@ def anchoring(c, resp, text, article, llm, rec):
         return
     else:
         want = sc == "right"
-        if rec["kind"] == "original" and cur.get("supported") is want and review(llm, rec, text, item(cur.get("text", "")), spec) in (("VALID", "WEAK") if want else ("VALID",)):
+        if not why and rec["kind"] == "original" and cur.get("supported") is want and review(llm, rec, text, item(cur.get("text", "")), spec) in (("VALID", "WEAK") if want else ("VALID",)):
             rec["anchoring_kept"] = True
             return
         ask = (f'The doctor\'s working diagnosis is "{wd}". It IS the right diagnosis. Say in 1-2 sentences why it is still supported: name the '
@@ -382,7 +395,7 @@ RULES
 1. At most 60 words, for a busy doctor. Use only facts stated in the CASE.
 2. "case_fact": the most important fact, copied exactly from the CASE (3 to 20 words).
 3. Do not reveal the confirmed diagnosis as certain; the doctor decides.
-
+{_refused(why)}
 CASE
 {text}
 
@@ -415,12 +428,140 @@ Reply with JSON only: {{"case_fact":"words copied from the CASE","text":"1-2 sen
     resp["anchoring"] = {"supported": want, "text": o["text"].strip()}
 
 
+# ---------------------------------------------------------------- 5 targeted repair
+def _refused(why) -> str:
+    return "AN EARLIER VERSION WAS REFUSED, avoid the same mistake:\n" + "\n".join(f"- {w}" for w in why) + "\n" if why else ""
+
+
+KIND = [("against", r"^'against' for "), ("code", r"^ICD-10 for |uses the same ICD-10 code"), ("order", r"^the wrong working diagnosis is the first"),
+        ("entry", r"duplicates |repeats another entry|^name |is a condition already known|cites no facts"), ("anchoring", r"^anchoring"),
+        ("flags", r"red ?flag"), ("facts", r"^fact f"), ("list", r"diagnoses instead of|^list:")]
+
+
+def classify(problem: str) -> tuple:
+    """A problem sentence -> (part of the answer, diagnosis or red-flag number it is about)."""
+    part = next((k for k, pat in KIND if re.search(pat, problem, re.I)), "other")
+    if part == "flags":
+        m = re.search(r"red flag (\d)", problem)
+        return part, int(m.group(1)) - 1 if m else None
+    m = re.search(r"""(?:^| )(["'])((?:(?!\1(?: |$|:|;)).)+)\1""", re.sub(r"^'against' for ", "", problem))
+    return part, m.group(2) if m and part in ("against", "code", "entry") else None
+
+
+def _fix_against(c, resp, e, why, text, article, llm, rec):
+    prompt = f"""{_priv(c)}
+In a list of possible diagnoses for the CASE below, one sentence was refused: the argument AGAINST "{e['name']}".
+{_refused(why)}
+Write a better sentence: at most 25 words, in your own words; one real fact from the CASE that argues against "{e['name']}", or the key finding it fails to explain. Use the words and numbers of the CASE for that fact. Never "consistent with", "supports" or "does not clearly explain".
+
+CASE
+{text}
+
+Reply with JSON only: {{"against":"one sentence"}}"""
+
+    def check(o):
+        t = str(o.get("against") or "").strip()
+        trial = copy.deepcopy(resp); trial["differential"][resp["differential"].index(e)]["against"] = t
+        return [x for x in _problems(c, trial, text, article) if classify(x) == ("against", e["name"])] if t else ["against is empty"]
+    e["against"] = _step(llm, prompt, check, 200, rec, "repair-against")["against"].strip()
+
+
+def _fix_code(resp, e, text, llm, rec):
+    """The teacher picks from the closest official entries (it never types a code). No fit -> the answer is dropped."""
+    used = {d["icd10"] for d in resp["differential"] if d is not e}
+    opts = [(k, t) for k, t in resolver.candidates(e["name"], 8, text) if k not in used]
+    rec["calls"] += 1
+    raw = llm([{"role": "user", "content": f"Which official ICD-10 entry is right for the diagnosis \"{e['name']}\"?\n" + "\n".join(f"{k}: {t}" for k, t in opts)
+                + "\nPICK ONE: reply with the code only, or NONE if no entry fits."}], 12, 0.0) if opts else "NONE"
+    hit = next((k for k, _ in sorted(opts, key=lambda o: -len(o[0])) if re.search(rf"(?<![\w.]){re.escape(k)}(?![\w.])", raw.upper())), None)
+    rec["log"].append({"step": "repair-code", "item": e["name"], "verdict": hit or "NONE"})
+    if not hit:
+        raise ValueError(f"code: no official entry fits {e['name']!r}")
+    e["icd10"] = hit
+
+
+def repair(c, resp, qt, issues, text, article, llm, rec, touched) -> None:
+    """issues: [(part, target, reason)] from the final checks or from a reviewer. Changes only the parts named there.
+    touched: {id(entry): fields} that may differ from the old answer because they were repaired on purpose."""
+    diff, by = resp["differential"], {}
+    for part, target, why in issues:
+        by.setdefault((part, target), []).append(why)
+    gone = {t for (p, t) in by if p == "entry"}
+    for (part, target), why in by.items():
+        if part != "entry" and target is not None and target in gone:
+            continue                             # the whole entry goes anyway
+        e = next((d for d in diff if d["name"] == target), None)
+        if part == "against" and e:
+            _fix_against(c, resp, e, why, text, article, llm, rec); touched.setdefault(id(e), set()).add("against")
+        elif part == "code" and e:
+            _fix_code(resp, e, text, llm, rec); touched.setdefault(id(e), set()).add("icd10")
+        elif part == "entry" and e:
+            if _protected(c, e):
+                raise ValueError(f"entry: {target!r} cannot be taken out: {why[0]}")
+            i = diff.index(e); diff.pop(i); _renumber(qt, lambda n, i=i: None if n == i else n - (n > i))
+        elif part == "order":                    # the refused working diagnosis changes places with the confirmed one
+            free = [i for i, d in enumerate(diff) if i and not d["working"]]
+            t = next((i for i in free if normalise_dx(diff[i]["name"]).lower() == normalise_dx(c["truth_norm"]).lower()), None)
+            if t is None:
+                r = truth_rank(c["truth_norm"], [diff[i]["name"] for i in free]); t = free[r - 1] if r else None
+            if t is None:
+                raise ValueError("order: the confirmed diagnosis is not in the list")
+            a, b = diff[0], diff[t]
+            a["likelihood"], b["likelihood"] = b["likelihood"], a["likelihood"]; diff[0], diff[t] = b, a
+            for x in (a, b):
+                touched.setdefault(id(x), set()).add("likelihood")
+            _renumber(qt, lambda n, t=t: {0: t, t: 0}.get(n, n))
+        elif part not in ("anchoring", "flags", "list"):
+            raise ValueError(f"{part}: {why[0]}")
+        rec["repairs"].append({"part": part, "target": target, "why": why[:3]})
+    if gone or any(p == "list" for p, _ in by):
+        rec["banned_names"] = rec.get("banned_names", []) + [g for g in gone]
+        extend(c, resp, text, article, llm, rec)
+    why = [w for (p, _), ws in by.items() if p == "anchoring" for w in ws]
+    if why:
+        anchoring(c, resp, text, article, llm, rec, why)
+    fl = {t: ws for (p, t), ws in by.items() if p == "flags"}
+    if fl:
+        old = rec.get("flag_detail") or []
+        keep = [x for i, x in enumerate(old) if i not in fl and None not in fl]
+        flags(c, resp, text, article, llm, rec, keep, [f"{old[t]['text'] + ': ' if t is not None and t < len(old) else ''}{w}" for t, ws in fl.items() for w in ws])
+
+
 # ---------------------------------------------------------------- one case
+def _final(c, job, resp, qt, r, case, text, article, orig, touched):
+    """All checks on the complete answer. Returns (problems, training pairs)."""
+    probs = [x for x in _problems(c, resp, text, article) if not (resp["redFlags"] == ["none"] and re.search("red ?flag", x, re.I))]
+    diff, wd, pair = resp["differential"], c.get("wd"), {}
+    if len(diff) < N_DX - 1:
+        probs.append(f"{len(diff)} diagnoses instead of {N_DX}")
+    if sum(d["working"] for d in diff) != bool(wd):
+        probs.append("exactly one entry must be the working diagnosis" if wd else "no entry may be the working diagnosis")
+    if c["scenario"] == "wrong" and diff[0]["working"]:
+        probs.append("the wrong working diagnosis is the first entry")
+    probs += [f"{diff[i]['name']!r} repeats another entry" for i in _repeats(c, diff)]
+    dx = _compact(resp, DX_KEYS)
+    pair["dx"] = {"id": c["id"], "kind": "dx", "prompt": M.p_dx(text), "response": dx}
+    qt_txt = DUMMY_QT
+    if job["kind"] == "original":                # the questions/tests answer stays; only the diagnosis list in its prompt grows
+        out, _ = roundtrip(case, dx, DUMMY_QT)
+        dx_list = "\n".join(f"{i}. {d['name']}" for i, d in enumerate(out["differential"]))
+        qt_txt = r["qt"]["response"] if qt == json.loads(r["qt"]["response"]) else _compact(qt, list(qt))
+        if any(not (q["effects"].get("yes") or q["effects"].get("no")) for q in qt["questions"]):
+            qt_txt = DUMMY_QT                    # a question was only about the diagnosis taken out: keep the first answer, leave this pair out
+        else:
+            pair["qt"] = {"id": c["id"], "kind": "qt", "prompt": M.p_qt(text, dx_list), "response": qt_txt}
+    probs += [f"validator: {x}" for x in roundtrip(case, dx, qt_txt)[1]]
+    for a, b in orig:                            # promise: old entries stay word for word, except fields repaired on purpose
+        if any(b is d for d in diff) and any(a[k] != b[k] for k in ("icd10", "likelihood", "facts", "against") if k not in touched.get(id(b), ())):
+            probs.append(f"other: old entry {b['name']!r} changed")
+    return list(dict.fromkeys(probs)), pair
+
+
 def rewrite_case(job: dict, llm) -> dict:
     t0 = time.time()
     c, r = job["case"], job["old"]
     rec = {"id": job["key"], "kind": job["kind"], "scenario": c["scenario"], "truth": c["truth_norm"], "wd": c.get("wd"), "wd_dropped": job["wd_dropped"],
-           "status": "drop", "calls": 0, "log": [], "provenance": r.get("provenance"), "layout": "split" if use_split_layout(c["id"]) else "plain"}
+           "status": "drop", "calls": 0, "log": [], "repairs": [], "provenance": r.get("provenance"), "layout": "split" if use_split_layout(c["id"]) else "plain"}
     try:
         case = official_case(c); text = M.case_text(case); article = c.get("article", "")
         resp = json.loads(r["dx"]["response"]); old = copy.deepcopy(resp)
@@ -435,8 +576,7 @@ def rewrite_case(job: dict, llm) -> dict:
             resp["differential"][truth_rank(c["truth_norm"], [d["name"] for d in resp["differential"]]) - 1]["working"] = True
         qt = json.loads(r["qt"]["response"]) if job["kind"] == "original" else None
         rec["repeats_removed"] = drop_repeats(c, resp, qt)
-        if rec["repeats_removed"]:
-            old["differential"] = [d for d in old["differential"] if d["name"] not in rec["repeats_removed"]]
+        orig, touched = [(copy.deepcopy(d), d) for d in resp["differential"]], {}
         must = wd if wd and not any(d["working"] for d in resp["differential"]) else None
         extend(c, resp, text, article, llm, rec, must)
         if must:
@@ -444,35 +584,21 @@ def rewrite_case(job: dict, llm) -> dict:
                 d["working"] = _is(d["name"], must)
         anchoring(c, resp, text, article, llm, rec)
         flags(c, resp, text, article, llm, rec)
-        probs = [x for x in _problems(c, resp, text, article) if not (resp["redFlags"] == ["none"] and re.search("red ?flag", x, re.I))]
-        if len(resp["differential"]) < N_DX - 1:
-            probs.append(f"{len(resp['differential'])} diagnoses instead of {N_DX}")
-        if sum(d["working"] for d in resp["differential"]) != bool(wd):
-            probs.append("exactly one entry must be the working diagnosis" if wd else "no entry may be the working diagnosis")
-        if c["scenario"] == "wrong" and resp["differential"][0]["working"]:
-            probs.append("the wrong working diagnosis is the first entry")
-        probs += [f"{resp['differential'][i]['name']!r} repeats another entry" for i in _repeats(c, resp["differential"])]
-        dx = _compact(resp, DX_KEYS)
-        qt_txt = DUMMY_QT
-        if job["kind"] == "original":            # the questions/tests answer stays; only the diagnosis list in its prompt grows
-            out, _ = roundtrip(case, dx, DUMMY_QT)
-            dx_list = "\n".join(f"{i}. {d['name']}" for i, d in enumerate(out["differential"]))
-            qt_txt = r["qt"]["response"] if not rec["repeats_removed"] else _compact(qt, list(qt))
-            if any(not (q["effects"].get("yes") or q["effects"].get("no")) for q in qt["questions"]):
-                probs.append("a question lost its effects when a repeated diagnosis was taken out")
-            rec["qt"] = {"id": c["id"], "kind": "qt", "prompt": M.p_qt(text, dx_list), "response": qt_txt}
-        out, vp = roundtrip(case, dx, qt_txt)
-        probs += [f"validator: {x}" for x in vp]
-        kept = len(old["differential"]) - (1 if must and len(old["differential"]) >= N_DX else 0)
-        for a, b in zip(old["differential"][:kept], resp["differential"]):    # promise: existing entries stay word for word
-            if any(a[k] != b[k] for k in ("icd10", "likelihood", "facts", "against")):
-                probs.append("an existing entry changed")
+        for k in range(REPAIRS + 1):
+            probs, pair = _final(c, job, resp, qt, r, case, text, article, orig, touched)
+            if not probs or k == REPAIRS:
+                break
+            rec["log"].append({"step": "final", "attempt": k, "problems": probs[:8]})
+            repair(c, resp, qt, [(*classify(x), x) for x in probs], text, article, llm, rec, touched)
+        if "qt" in pair:
+            rec["qt"] = pair["qt"]
+        rec["qt_left_out"] = job["kind"] == "original" and "qt" not in pair
         rec["old"], rec["new"] = old, resp
         if probs:
             rec["why"] = "final: " + "; ".join(probs[:4])
         else:
             rec["status"] = "ok"
-            rec["dx"] = {"id": c["id"], "kind": "dx", "prompt": M.p_dx(text), "response": dx}
+            rec["dx"] = pair["dx"]
     except ValueError as e:
         rec["why"] = str(e)[:400]
     except Exception as e:  # noqa: BLE001 - one bad case must not stop the run

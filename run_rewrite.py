@@ -60,42 +60,41 @@ def work(j):
     r = rewrite.rewrite_case(j, llm)
     with lock, open(REC, "a") as fo: fo.write(json.dumps(r, ensure_ascii=False) + "\n")
     return r
-done = []
+import report
+done, stopped = [], []
 def run_batch(js):
+  """Runs the jobs; every 40 answers the report's limits are checked and the rest is cancelled when one is crossed."""
   with ThreadPoolExecutor(NP) as ex:
-    for f in as_completed([ex.submit(work, j) for j in js]):
+    fs = [ex.submit(work, j) for j in js]
+    for f in as_completed(fs):
+        if f.cancelled(): continue
         r = f.result(); done.append(r)
-        print(f"[{len(done)}/{len(jobs)}] {r['id']} {r['scenario']} {r['status']} calls={r['calls']} {r['seconds']}s {r.get('why','')[:300]}", flush=True)
+        print(f"[{len(done)}/{len(jobs)}] {r['id']} {r['scenario']} {r['status']} calls={r['calls']} {r['seconds']}s {'+'.join(x['part'] for x in r['repairs'])} {r.get('why','')[:300]}", flush=True)
+        if len(done) % 40 == 0 and not stopped:
+            stopped.extend(report.breaches(report.summary(done)))
+            if stopped: [x.cancel() for x in fs]
 run_batch(jobs[:GATE])
-okg = [r for r in done if r["status"] == "ok"]; none = sum(not r.get("flag_detail") for r in okg)
-print(f"GATE: {len(okg)}/{len(done)} passed, {none} without a red flag, 5 diagnoses in {sum(len(r['new']['differential']) == 5 for r in okg)}", flush=True)
-if len(okg) < 0.75 * len(done) or none > 0.5 * len(okg) or any(r.get("why", "").startswith("error") for r in done):
-    fail("the first answers are not good enough; full run stopped to save GPU time")
+s = report.summary(done); report.show(s, "GATE (first answers)")
+stopped.extend(x for x in report.breaches(s) if x not in stopped)
+if stopped: fail("stopped to save GPU time: " + "; ".join(stopped))
 elif not SMOKE:
     run_batch(jobs[GATE:])
+    if stopped: fail(f"stopped after {len(done)} answers to save GPU time: " + "; ".join(stopped))
 srv.terminate(); sec = time.time() - t1
 ok = [r for r in done if r["status"] == "ok"]
-# the two habits every training answer must show: different diagnoses, and null when there is no working diagnosis to check
-from checks import same_disease
-def _final(r): return json.loads(r["dx"]["response"])
-rep = [r["id"] for r in ok if len({d["name"].lower() for d in _final(r)["differential"]}) < len(_final(r)["differential"])]
-fam = [r["id"] for r in ok if any(same_disease(a["name"], b["name"]) for i, a in enumerate(_final(r)["differential"]) for b in _final(r)["differential"][:i])]
-nul = [r["id"] for r in ok if (_final(r)["anchoring"] is None) != (r["scenario"] == "none")]
-if rep: fail(f"repeated diagnosis in {rep[:5]}")
-if nul: fail(f"anchoring must be null exactly when there is no working diagnosis: {nul[:5]}")
-print(f"HABITS: {len(ok)} answers, same-disease pairs left (both needed) {len(fam)}, 5 diagnoses in {sum(len(_final(r)['differential']) == 5 for r in ok)}, old repeats taken out {sum(len(r.get('repeats_removed') or []) for r in done)}", flush=True)
 with open(f"{W}/train_pairs_armC.jsonl", "w") as fo:
     for r in ok:
         for k in ("dx", "qt"):
             if k in r: fo.write(json.dumps({**r[k], "meta": {"scenario": r["scenario"], "source": "armC-mg2-rewrite", "kind": r["kind"], "layout": r["layout"]}}, ensure_ascii=False) + "\n")
-print("SUMMARY_JSON " + json.dumps({"jobs": len(done), "ok": len(ok), "sec_per_job_wall": round(sec / max(1, len(done)), 1), "tok": dict(TOK),
-      "by": {f"{k}/{s}": f"{sum(r['status']=='ok' for r in done if (r['kind'],r['scenario'])==(k,s))}/{sum((r['kind'],r['scenario'])==(k,s) for r in done)}" for k, s in sorted({(r["kind"], r["scenario"]) for r in done})},
-      "drops": collections.Counter(r.get("why", "")[:60] for r in done if r["status"] != "ok").most_common(12),
-      "reviews": collections.Counter(x["verdict"] for r in done for x in r["log"] if x["step"] == "review"), "no_red_flag": sum(r.get("flag_detail") == [] for r in ok), "flags_per_answer": collections.Counter(len(r.get("flag_detail") or []) for r in ok),
-      "flag_kinds": collections.Counter(x["kind"] for r in ok for x in r["flag_detail"]), "total_min": round((time.time() - T0) / 60, 1)}))
+s = report.summary(done); report.show(s, "FINAL REPORT")
+for x in report.breaches(s, final=True):
+    if x not in stopped: fail(x)
+s |= {"sec_per_job_wall": round(sec / max(1, len(done)), 1), "tok": dict(TOK), "total_min": round((time.time() - T0) / 60, 1),
+      "reviews": collections.Counter(x["verdict"] for r in done for x in r["log"] if x["step"] == "review"), "flags_per_answer": collections.Counter(len(r.get("flag_detail") or []) for r in ok),
+      "flag_kinds": collections.Counter(x["kind"] for r in ok for x in r["flag_detail"])}
+json.dump(s, open(f"{W}/report.json", "w"), indent=1); print("SUMMARY_JSON " + json.dumps(s))
 for r in done if SMOKE else done[:GATE] + done[GATE::12]:
     c = chunk[r["id"].split("#")[0]]
-    print("RW " + json.dumps({k: r.get(k) for k in ("id", "kind", "scenario", "truth", "wd", "status", "why", "wd_dropped", "anchoring_kept", "flag_detail", "old", "new", "log")} | {"case": c["hx"]}, ensure_ascii=False))
+    print("RW " + json.dumps({k: r.get(k) for k in ("id", "kind", "scenario", "truth", "wd", "status", "why", "wd_dropped", "anchoring_kept", "repairs", "flag_detail", "old", "new", "log")} | {"case": c["hx"]}, ensure_ascii=False))
 if any(r.get("why", "").startswith("error") for r in done): fail("a case raised an exception: " + next(r["why"] for r in done if r.get("why", "").startswith("error")))
-if len(ok) < 0.6 * len(done): fail(f"only {len(ok)}/{len(done)} rewrites passed")
 print("SMOKE" if SMOKE else "FULL", "REWRITE RESULT:", "FAILED " + str(FAILS) if FAILS else "OK", flush=True)

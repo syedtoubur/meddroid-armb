@@ -2,7 +2,7 @@
 sentences). It tests the code, not medical quality.   python test_harness.py records.json   (records.json: {recs, chunk})"""
 import collections, copy, json, random, re, sys
 
-import checks, metrics, resolver, rewrite
+import checks, metrics, report, resolver, rewrite
 import meddroid_eval as M
 
 ALL = []                                # every diagnosis name in the kept answers: the fake teacher's vocabulary
@@ -13,6 +13,7 @@ def fake(seed):
 
     def llm(msgs, max_tokens, temp):
         t = msgs[0]["content"]
+        if "PICK ONE" in t: return re.search(r"\n([A-Z][0-9][0-9A-Z][0-9A-Z.]*): ", t).group(1)
         if "Answer YES or NO" in t: return "YES"
         if "Answer (GOOD" in t: return "GOOD"
         if "Answer (VALID" in t: return "VALID"
@@ -29,6 +30,7 @@ def fake(seed):
                 c = resolver.candidates(n, 1)
                 add.append({"name": n, "icd10": c[0][0] if c else "R69", "likelihood": 3, "facts": ["f1"], "against": " ".join(s.split()[:16]), "working": False})
             return json.dumps({"add": add})
+        if '{"against":' in t: return json.dumps({"against": " ".join(s.split()[:16])})
         if '"redFlags"' in t:
             return json.dumps({"redFlags": [{"kind": "urgent", "case_fact": " ".join(s.split()[:9]), "danger": "x", "text": " ".join(s.split()[:22])}] if rng.random() < .8 else []})
         return json.dumps({"case_fact": " ".join(s.split()[:10]), "text": " ".join(s.split()[:20])})
@@ -41,6 +43,50 @@ def names_test():
     diff = [("Adrenocortical adenoma", "Adrenocortical carcinoma"), ("Follicular thyroid carcinoma", "Follicular thyroid adenoma"), ("Vulvar tuberculosis", "Vulvar cancer"),
             ("Osteochondroma", "Malignant transformation of the osteochondroma"), ("Borderline phyllodes tumor", "Malignant phyllodes tumor"), ("Bacterial meningitis", "Viral meningitis")]
     return [f"should be the same: {p}" for p in same if not checks.same_disease(*p)] + [f"should differ: {p}" for p in diff if checks.same_disease(*p)]
+
+
+def repair_test(j, chunk):
+    """Break one known part of good answers on purpose. The harness must repair that part and leave every other part alone."""
+    bad, n = [], collections.Counter()
+    cl = json.load(open("wd_cleanup.json")); jobs = [x for x in rewrite.plan(j["recs"], chunk, cl) if x["kind"] == "original" and x["key"] not in cl["rename"]]
+    good = [(i, x) for i, x in enumerate(jobs) if (lambda r: r["status"] == "ok" and not r["repairs"] and not r["repeats_removed"])(rewrite.rewrite_case(x, fake(i)))]
+    for what in ("against", "code", "entry", "order", "crash"):
+        for i, x in [g for g in good if what != "order" or g[1]["case"]["scenario"] == "wrong"][:40]:
+            y = copy.deepcopy(x); d = json.loads(y["old"]["dx"]["response"]); L = d["differential"]
+            k = next((q for q in range(len(L) - 1, 0, -1) if not L[q]["working"]), None)
+            if k is None: continue
+            if what == "against": L[k]["against"] = "Consistent with everything seen on Mars yesterday"
+            if what == "code":
+                if not resolver.check(L[k]["name"], L[k]["icd10"])[0] or not resolver.candidates(L[k]["name"], 1): continue
+                L[k]["icd10"] = "S90"
+            if what == "entry": L[k]["name"] = "Mass"
+            if what == "order":
+                w = next(q for q in range(len(L)) if L[q]["working"])
+                if w == 0: continue
+                L[0]["likelihood"], L[w]["likelihood"] = L[w]["likelihood"], L[0]["likelihood"]; L[0], L[w] = L[w], L[0]
+            y["old"]["dx"]["response"] = json.dumps(d, ensure_ascii=False)
+            r = rewrite.rewrite_case(y, fake(i) if what != "crash" else lambda *a: 1 / 0); n[what, r["status"]] += 1
+            if what == "crash":
+                if r["status"] == "ok" or not r["why"].startswith("error"): bad.append(f"crash case {x['key']} was kept")
+                continue
+            if r["status"] != "ok":
+                n[what, r["why"][:60]] += 1; continue
+            new = json.loads(r["dx"]["response"])["differential"]; parts = {p["part"] for p in r["repairs"]}
+            if parts != {what}: bad.append(f"{x['key']}: broke {what}, repaired {parts}")
+            byname = {e["name"]: e for e in new}
+            for q, e in enumerate(L):
+                may = {"against": {"against"}, "code": {"icd10"}, "order": {"likelihood"}}.get(what, set()) if (q == k or what == "order") else set()
+                if what == "entry" and q == k:
+                    if e["name"] in byname: bad.append(f"{x['key']}: refused entry still there")
+                    continue
+                m = byname.get(e["name"])
+                if not m or any(m[f] != e[f] for f in ("icd10", "likelihood", "facts", "against") if f not in may): bad.append(f"{x['key']}: {what} repair touched {e['name']}")
+            if what == "order" and new[0]["working"]: bad.append(f"{x['key']}: wrong working diagnosis still first")
+            if what == "order" and "qt" in r:            # every effect must still belong to the same diagnosis name
+                q0 = json.loads(y["old"]["qt"]["response"])["questions"]; q1 = json.loads(r["qt"]["response"])["questions"]
+                nm = lambda Q, D: [{(k2, D[int(a)]["name"]): v for k2, m2 in z["effects"].items() for a, v in m2.items()} for z in Q]
+                if nm(q0, L) != nm(q1, new): bad.append(f"{x['key']}: question effects moved to another diagnosis")
+    print("repair test (part broken on purpose, result):", dict(n)); return bad
 
 
 def main(path):
@@ -62,7 +108,7 @@ def main(path):
         if (o["anchoring"] is None) != (r["scenario"] == "none"): bad.append(f"{r['id']}: harness output anchoring")
         if "qt" in r:
             q = json.loads(r["qt"]["response"]); oldq = json.loads(next(x["old"]["qt"]["response"] for x in jobs if x["key"] == r["id"]))
-            if not r["repeats_removed"] and r["qt"]["response"] != next(x["old"]["qt"]["response"] for x in jobs if x["key"] == r["id"]): bad.append(f"{r['id']}: questions changed")
+            if not r["repeats_removed"] and not {p["part"] for p in r["repairs"]} & {"order", "entry"} and r["qt"]["response"] != next(x["old"]["qt"]["response"] for x in jobs if x["key"] == r["id"]): bad.append(f"{r['id']}: questions changed")
             if [x["text"] for x in q["questions"]] != [x["text"] for x in oldq["questions"]] or q["tests"] != oldq["tests"]: bad.append(f"{r['id']}: question text changed")
             if any(int(n) >= len(L) for x in q["questions"] for m in x["effects"].values() for n in m): bad.append(f"{r['id']}: effect points outside the list")
     for r in out:
@@ -71,6 +117,10 @@ def main(path):
     print(len(jobs), "jobs", len(ok), "ok; null anchoring", sum(json.loads(r["dx"]["response"])["anchoring"] is None for r in ok), "of", sum(r["scenario"] == "none" for r in ok), "cases without a working diagnosis")
     print("list lengths", dict(collections.Counter(len(json.loads(r["dx"]["response"])["differential"]) for r in ok)))
     print("old repeats taken out:", list(gone)); print("drops", collections.Counter(re.sub(r"'[^']*'|\d+", "_", r.get("why", ""))[:90] for r in out if r["status"] != "ok").most_common(8))
+    bad += repair_test(j, chunk)
+    s = report.summary(out); report.show(s, "REPORT on the fake run")
+    broken = [dict(r, status="drop", why="final: x") if i % 2 else r for i, r in enumerate(out)]
+    if report.breaches(s) or not report.breaches(report.summary(broken)): bad.append("the stop limits do not work")
     print("RESULT", "FAILED\n" + "\n".join(bad[:15]) if bad else "OK"); return bad
 
 
