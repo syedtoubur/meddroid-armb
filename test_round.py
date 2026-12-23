@@ -21,6 +21,9 @@ def teacher(seed):
              "differential": [{"name": x, "icd10": "R69", "likelihood": 60 - 10 * i, "facts": [f"f{i+1}", "f1"], "against": " ".join(S[i].split()[i % 3:14 + i % 3])} for i, x in enumerate(names)]}
         if n["fill"] == 1 and seed % 4 == 0: o["differential"][1]["facts"] = ["f99"]           # a mistake that must be sent back
         if n["fill"] == 1 and seed % 4 == 1: o["differential"].reverse()
+        if seed % 4 == 2: o["differential"][3]["against"] = o["differential"][1]["against"]        # always the same sentence twice, numbers in the wrong order,
+        if seed % 4 == 2: o["differential"][0]["likelihood"], o["differential"][4]["likelihood"] = 5, 65
+        if seed % 4 == 3: o["differential"][2]["against"] = "Consistent with everything seen on Mars yesterday"      # or words that are not in the case
         return json.dumps(o)
     return llm
 
@@ -56,9 +59,11 @@ def main(path, pairs):
         if a["anchoring"] is not None or any(x["working"] for x in D): bad.append(f"{c['id']}: working diagnosis rule")
         if len({x["name"].lower() for x in D}) < len(D): bad.append(f"{c['id']}: repeated name")
         if r["dx"]["prompt"] != L.prompt_of(c): bad.append(f"{c['id']}: prompt differs from the exam prompt format")
+        if len({x["against"] for x in D}) < len(D) or any("Mars" in x["against"] for x in D): bad.append(f"{c['id']}: a refused sentence is still there")
+        if [x["likelihood"] for x in D] != sorted((x["likelihood"] for x in D), reverse=True): bad.append(f"{c['id']}: likelihood order")
         if checks.roundtrip(official_case(c), r["dx"]["response"], checks.DUMMY_QT)[1]: bad.append(f"{c['id']}: official validator")
     print("names", dict(how)); print("answers", dict(n))
-    if n["ok"] < .7 * len(learn): bad.append(f"only {n['ok']} of {len(learn)} fake answers kept")
+    if n["ok"] < .9 * len(learn): bad.append(f"only {n['ok']} of {len(learn)} fake answers kept")
     P = [json.loads(x) for x in open(pairs) if x.strip()]; R = L.replay(P); sup = collections.Counter((json.loads(p["response"])["anchoring"] or {}).get("supported") for p in R if p["kind"] == "dx")
     print("replay", len(R), collections.Counter(p["kind"] for p in R), dict(sup))
     if None in sup or len(R) != 150: bad.append("replay set")

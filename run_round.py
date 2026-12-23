@@ -19,20 +19,24 @@ print("official ICD entries", len(icdlook.book().docs), flush=True)
 learn = json.load(open(find("round1_cases.json")[0]))["learn"]; random.Random(7).shuffle(learn)
 pairs_old = [json.loads(x) for x in open(find("train_pairs_armC_final.jsonl")[0]) if x.strip()]
 
+RESUME = os.environ.get("ROUND_RESUME") == "1"       # finish an earlier run: only answers lost in the writing step are written again
+before = [json.loads(x) for x in open(find("round_records.jsonl")[0]) if x.strip()] if RESUME else []
+
 # ---- 1 the small model writes names from the case text alone (one server per GPU; writing stops after the list)
-g = find(os.environ["ROUND_GGUF"])[0]; print("names by", g, flush=True)
-S = [llamabin.serve(g, NP, 4096, port=8080 + k, extra=("-ts", "1,0" if k == 0 else "0,1"), log_path=f"{W}/llama_small{k}.log") for k in (0, 1)]
-def write(x):
-    n, (c, k) = x
-    p = f"<start_of_turn>user\n{L.prompt_of(c)}<end_of_turn>\n<start_of_turn>model\n"
-    return c["id"], S[n % 2][1](p, 1100, TEMP, seed=1000 + k, stop=["<end_of_turn>", "<start_of_turn>", '"redFlags"'])["content"]
-todo = list(enumerate((c, k) for c in learn for k in range(TRIES))); tries = collections.defaultdict(list)
-with ThreadPoolExecutor(2 * NP) as ex:
-    for i, raw in ex.map(write, todo): tries[i].append(L.names_of(raw))
-for p, _ in S: p.terminate(); p.wait()
-json.dump(tries, open(f"{W}/names_raw.json", "w"), ensure_ascii=False)
-n5 = sum(len(t) == 5 for v in tries.values() for t in v); print(f"{len(todo)} lists written, {n5} with five names, {mins()} min", flush=True)
-if n5 < .8 * len(todo): fail("too few complete lists")
+if not RESUME:
+    g = find(os.environ["ROUND_GGUF"])[0]; print("names by", g, flush=True)
+    S = [llamabin.serve(g, NP, 4096, port=8080 + k, extra=("-ts", "1,0" if k == 0 else "0,1"), log_path=f"{W}/llama_small{k}.log") for k in (0, 1)]
+    def write(x):
+        n, (c, k) = x
+        p = f"<start_of_turn>user\n{L.prompt_of(c)}<end_of_turn>\n<start_of_turn>model\n"
+        return c["id"], S[n % 2][1](p, 1100, TEMP, seed=1000 + k, stop=["<end_of_turn>", "<start_of_turn>", '"redFlags"'])["content"]
+    todo = list(enumerate((c, k) for c in learn for k in range(TRIES))); tries = collections.defaultdict(list)
+    with ThreadPoolExecutor(2 * NP) as ex:
+        for i, raw in ex.map(write, todo): tries[i].append(L.names_of(raw))
+    for p, _ in S: p.terminate(); p.wait()
+    json.dump(tries, open(f"{W}/names_raw.json", "w"), ensure_ascii=False)
+    n5 = sum(len(t) == 5 for v in tries.values() for t in v); print(f"{len(todo)} lists written, {n5} with five names, {mins()} min", flush=True)
+    if n5 < .8 * len(todo): fail("too few complete lists")
 
 # ---- 2 the teacher
 from huggingface_hub import hf_hub_download, list_repo_files
@@ -56,21 +60,25 @@ def llm(messages, max_tokens, temperature):
     ch = (comp.chat(messages, max_tokens, temperature).get("choices") or [{}])[0]
     return re.sub(r"<think>.*?</think>|<\|channel\|>.*?<\|message\|>", "", (ch.get("message") or {}).get("content") or "", flags=re.S)
 
-# can the teacher do the two checks? questions with known answers
-got = each(lambda x: L.ask_label(llm, x[0], x[1]), CONTROLS); good = sum(a == x[2] for a, x in zip(got, CONTROLS))
-hit = sum((a in L.HIT) == (x[2] in L.HIT) for a, x in zip(got, CONTROLS)); print(f"NAME CONTROLS exact {good}/{len(CONTROLS)}, right or not right {hit}/{len(CONTROLS)}", [(*x, a) for a, x in zip(got, CONTROLS) if a != x[2]], flush=True)
-if hit < 31: fail("the name check is not reliable enough")
-sup = dict(zip([c["id"] for c in learn], each(lambda c: L.ask_support(llm, c, c["truth_norm"]), learn)))
-off = [next(x["truth_norm"] for x in learn[i + 1:] + learn if x["disease"] != c["disease"]) for i, c in enumerate(learn[:40])]
-no = sum(not x for x in each(lambda x: L.ask_support(llm, *x), list(zip(learn[:40], off)))); print(f"SUPPORT: own diagnosis supported {sum(sup.values())}/{len(sup)}; another patient's diagnosis refused {no}/40", flush=True)
-if no < 32: fail("the support check is not reliable enough")
-names = dict(zip([c["id"] for c in learn], each(lambda c: L.settle_names(c, tries[c["id"]], lambda a, b: L.ask_label(llm, a, b)), learn)))
-v = list(names.values()); cnt = lambda f: sum(bool(f(x)) for x in v)  # noqa: E731
-print("NAMES " + json.dumps({"patients": len(v), "right disease named by armD in some try": cnt(lambda x: x["how"] == "own"), "a clean right list in some try": cnt(lambda x: x.get("own_clean")), "confirmed name must be added": cnt(lambda x: x["how"] == "added"),
-      "of these named too broadly": cnt(lambda x: x.get("broader_only")), "added but not supported by the case (left out)": sum(names[i]["how"] == "added" and not sup[i] for i in names),
-      "tries with the right disease": sum(x.get("tries_with_right", 0) for x in v), "tries with five different": sum(x.get("tries_five_different", 0) for x in v), "tries": sum(x.get("tries", 0) for x in v), "full five names": cnt(lambda x: len(x["names"]) == 5)}), flush=True)
-work = [c for c in learn if len(names[c["id"]]["names"]) >= 4 and (names[c["id"]]["how"] == "own" or sup[c["id"]])]
-print("to write", len(work), "at", mins(), "min", flush=True)
+if not RESUME:
+    # can the teacher do the two checks? questions with known answers
+    got = each(lambda x: L.ask_label(llm, x[0], x[1]), CONTROLS); good = sum(a == x[2] for a, x in zip(got, CONTROLS))
+    hit = sum((a in L.HIT) == (x[2] in L.HIT) for a, x in zip(got, CONTROLS)); print(f"NAME CONTROLS exact {good}/{len(CONTROLS)}, right or not right {hit}/{len(CONTROLS)}", [(*x, a) for a, x in zip(got, CONTROLS) if a != x[2]], flush=True)
+    if hit < 31: fail("the name check is not reliable enough")
+    sup = dict(zip([c["id"] for c in learn], each(lambda c: L.ask_support(llm, c, c["truth_norm"]), learn)))
+    off = [next(x["truth_norm"] for x in learn[i + 1:] + learn if x["disease"] != c["disease"]) for i, c in enumerate(learn[:40])]
+    no = sum(not x for x in each(lambda x: L.ask_support(llm, *x), list(zip(learn[:40], off)))); print(f"SUPPORT: own diagnosis supported {sum(sup.values())}/{len(sup)}; another patient's diagnosis refused {no}/40", flush=True)
+    if no < 32: fail("the support check is not reliable enough")
+    names = dict(zip([c["id"] for c in learn], each(lambda c: L.settle_names(c, tries[c["id"]], lambda a, b: L.ask_label(llm, a, b)), learn)))
+    v = list(names.values()); cnt = lambda f: sum(bool(f(x)) for x in v)  # noqa: E731
+    print("NAMES " + json.dumps({"patients": len(v), "right disease named by armD in some try": cnt(lambda x: x["how"] == "own"), "a clean right list in some try": cnt(lambda x: x.get("own_clean")), "confirmed name must be added": cnt(lambda x: x["how"] == "added"),
+          "of these named too broadly": cnt(lambda x: x.get("broader_only")), "added but not supported by the case (left out)": sum(names[i]["how"] == "added" and not sup[i] for i in names),
+          "tries with the right disease": sum(x.get("tries_with_right", 0) for x in v), "tries with five different": sum(x.get("tries_five_different", 0) for x in v), "tries": sum(x.get("tries", 0) for x in v), "full five names": cnt(lambda x: len(x["names"]) == 5)}), flush=True)
+    work = [c for c in learn if len(names[c["id"]]["names"]) >= 4 and (names[c["id"]]["how"] == "own" or sup[c["id"]])]
+    print("to write", len(work), "at", mins(), "min", flush=True)
+else:
+    names = {r["id"]: r["names"] for r in before}; lost = {r["id"] for r in before if r["status"] != "ok" and r.get("why", "").startswith("fill:")}
+    work = [c for c in learn if c["id"] in lost]; print("RESUME", len(before), "earlier records,", sum(r["status"] == "ok" for r in before), "kept, to write again", len(work), flush=True)
 J, done, lock = {}, [], threading.Lock()
 def make(c):
     j, r = L.make_answer(c, names[c["id"]], llm)
@@ -100,6 +108,7 @@ if kept() and not FAILS:
 if srv: srv.terminate()
 
 # ---- 4 training file
+again = {r["id"] for r in done}; done.extend(r for r in before if r["id"] not in again)
 with open(f"{W}/round_records.jsonl", "w") as fo:
     for r in done: fo.write(json.dumps(r, ensure_ascii=False) + "\n")
 ok = kept(); new = [{**r["dx"], "meta": {"scenario": "none", "source": "round1-" + r["names"]["how"], "kind": "round", "layout": r["layout"]}} for r in ok]; old = L.replay(pairs_old)

@@ -162,8 +162,21 @@ Reply with JSON only: {{"facts":[{{"id":"f1","text":"short fact","source":"Histo
 
     def build(o):
         F = [{"id": str(f["id"]), "text": str(f["text"]).strip(), "source": str(f.get("source") or "History")} for f in o["facts"]]
-        return {"differential": [{"name": n, "icd10": str(d["icd10"]).strip().upper(), "likelihood": int(d["likelihood"]), "facts": [str(x) for x in d["facts"]], "against": str(d["against"]).strip(), "working": False}
-                                 for n, d in zip(names, o["differential"])], "redFlags": ["none"], "anchoring": None, "facts": F}
+        L = sorted((min(int(d["likelihood"]), 70) for d in o["differential"]), reverse=True)      # the order of the names is fixed, so the numbers follow it
+        return {"differential": [{"name": n, "icd10": str(d["icd10"]).strip().upper(), "likelihood": lk, "facts": [str(x) for x in d["facts"]], "against": str(d["against"]).strip(), "working": False}
+                                 for n, d, lk in zip(names, o["differential"], L)], "redFlags": ["none"], "anchoring": None, "facts": F}
+
+    def soft(r):
+        """Problems of single sentences: {name: [reasons]}. They are repaired one by one, the rest of the answer stays."""
+        out, seen = {}, {}
+        for d in r["differential"]:
+            k = re.sub(r"\W+", " ", d["against"].lower()).strip()
+            if k in seen: out.setdefault(d["name"], []).append(f"the same sentence is already used for {seen[k]!r}; use another fact")
+            seen.setdefault(k, d["name"])
+        for x in rewrite._problems(c, r, text, c.get("article", ""), rec):
+            part, name = rewrite.classify(x)
+            if part == "against" and name in names: out.setdefault(name, []).append(x)
+        return out
 
     def check(o):
         try:
@@ -177,12 +190,18 @@ Reply with JSON only: {{"facts":[{{"id":"f1","text":"short fact","source":"Histo
         for d in r["differential"]:
             if not d["facts"] or set(d["facts"]) - ids: p.append(f"{d['name']}: cite at least one existing fact id")
         if len({tuple(sorted(d["facts"])) for d in r["differential"]}) < 3: p.append("the diagnoses rest on the same facts; cite for each one the facts that speak for it")
-        ag = [d["against"].lower() for d in r["differential"]]
-        if len(set(ag)) < len(ag): p.append("the same 'against' sentence is used twice; write a different one for each diagnosis")
-        # codes, red flags and repeated names have their own steps later
-        return p + [x for x in rewrite._problems(c, r, text, c.get("article", ""), rec) if not re.search(r"ICD-10|red ?flag|duplicates |repeats another", x, re.I)]
+        # single 'against' sentences are repaired below; codes, red flags and repeated names have their own steps later
+        return p + [x for x in rewrite._problems(c, r, text, c.get("article", ""), rec) if rewrite.classify(x)[0] != "against" and not re.search(r"ICD-10|red ?flag|duplicates |repeats another", x, re.I)]
     rec.setdefault("calls", 0); rec.setdefault("log", []); rec.setdefault("_code_ok", set())
-    return build(rewrite._step(llm, prompt, check, 1600, rec, "fill"))
+    r = build(rewrite._step(llm, prompt, check, 1600, rec, "fill"))
+    for _ in range(2):
+        bad = soft(r)
+        if not bad: break
+        for d in r["differential"]:
+            if d["name"] in bad: rewrite._fix_against(c, r, d, bad[d["name"]], text, c.get("article", ""), llm, rec)
+    if soft(r):
+        raise ValueError("fill: " + "; ".join(x for v in soft(r).values() for x in v)[:300])
+    return r
 
 
 def make_answer(c, s, llm):
