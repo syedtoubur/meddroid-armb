@@ -30,8 +30,18 @@ HIT = ("SAME", "SPECIFIC")
 # ---------------------------------------------------------------- 1 which patients
 def key(s) -> str:
     """One key per disease: word order, plural 's and British spelling do not matter."""
-    t = normalise_dx(str(s)).lower().replace("tumour", "tumor").replace("haem", "hem").replace("oedema", "edema").replace("'s", "").replace("’s", "")
+    t = clean_name(s).lower().replace("tumour", "tumor").replace("haem", "hem").replace("oedema", "edema").replace("'s", "").replace("’s", "")
     return " ".join(sorted(re.findall(r"[a-z0-9]+", t)))
+
+
+def clean_name(s) -> str:
+    """The answer key writes some names as one word ('DiffuseLargeBCellLymphoma'); give them back their spaces. Hyphens become ordinary ones."""
+    t = re.sub(r"[\u2010\u2011\u2012\u2013\u2014]", "-", re.sub(r"\s+", " ", str(s))).strip().strip(".")
+    if " " not in t and re.search(r"[a-z][A-Z]", t):
+        t = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", t).replace("Ig G", "IgG").replace("Ig A", "IgA").replace("Ig M", "IgM")
+        t = " ".join(w.lower() if i and re.fullmatch(r"[A-Z][a-z]+", w) else w for i, w in enumerate(t.split()))
+        return t
+    return normalise_dx(t)
 
 
 def _shingles(t, n=8):
@@ -43,7 +53,7 @@ def pick(rows, exclude, n_dis=50, n_learn=3, n_exam=2, seed=42):
     """rows: train.parquet records. Returns (learn, exam, stats): different patients of the same diseases, never the same or a copied text."""
     st, groups = collections.Counter(), collections.defaultdict(list)
     for r in rows:
-        i, truth = str(r["pmcid"]), normalise_dx(str(r["final_diagnosis"]).strip())
+        i, truth = str(r["pmcid"]), clean_name(r["final_diagnosis"])
         if i in exclude: st["used before, or val/test"] += 1; continue
         if not keep_row(str(r["case_prompt"]), str(r["final_diagnosis"])): st["length"] += 1; continue
         if not looks_like_diagnosis(truth) or truth.lower() in VAGUE: st["not one clear disease name"] += 1; continue
@@ -61,9 +71,11 @@ def pick(rows, exclude, n_dis=50, n_learn=3, n_exam=2, seed=42):
             seen.append(s); rs.append(r)
             if len(rs) == need: break
         if len(rs) < need: continue
+        spell = collections.Counter(clean_name(r["final_diagnosis"]) for r in groups[k]); one_word = {clean_name(r["final_diagnosis"]) for r in groups[k] if " " not in str(r["final_diagnosis"]).strip()}
+        name = max(spell, key=lambda n: (n not in one_word, spell[n], n))      # one spelling for one disease: the most common one that was written normally
         for part, sub in (("learn", rs[:n_learn]), ("exam", rs[n_learn:])):
             for r in sub:
-                truth = normalise_dx(str(r["final_diagnosis"]).strip())
+                truth = name
                 out[part].append({"id": str(r["pmcid"]), **make_case(r["case_prompt"]), "truth": str(r["final_diagnosis"]).strip(), "truth_norm": truth, "disease": k,
                                   "alternatives": alternatives(r.get("diagnostic_reasoning"), truth), "article": article_excerpt(r.get("text")), "scenario": "none", "wd": None})
         done += 1
