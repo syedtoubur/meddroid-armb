@@ -7,7 +7,7 @@ before any full-run result was seen). Added here:
   - control pairs with known answers: is the judge reliable enough to use?
   - strict reply check: a reply that is not exactly one of the four labels is asked again with a grammar and counted;
   - extra check, reported apart from the pre-registered result: cases that BOTH scorers marked wrong are judged too.
-env: JUDGE_SMOKE=1 -> controls + 5 disputed + 3 both-wrong cases per model; EVAL_ROOT = folder with eval_<tag>/shard*.jsonl
+env: JUDGE_TAGS = models to judge (default the first three); JUDGE_SMOKE=1 -> controls + 5 disputed + 3 both-wrong cases per model; EVAL_ROOT = folder with eval_<tag>/shard*.jsonl
 """
 import collections, glob, json, os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +22,8 @@ ROOT = os.environ.get("EVAL_ROOT", "/kaggle/working/evals")
 W = os.environ.get("JUDGE_WORK", "/kaggle/working")
 REPO = os.environ.get("JUDGE_REPO", "bartowski/baichuan-inc_Baichuan-M2-32B-GGUF")
 FILE = os.environ.get("JUDGE_FILE", "baichuan-inc_Baichuan-M2-32B-Q4_K_M.gguf")
-TAGS = ("base", "nbA", "armB")
+TAGS = tuple(os.environ.get("JUDGE_TAGS", "base,nbA,armB").split(","))
+PAIRS = [(a, b) for i, b in enumerate(TAGS) for a in TAGS[:i]]
 NP = 8
 LABELS = ("SAME", "SPECIFIC", "CATEGORY", "NO")
 GRAMMAR = 'root ::= "SAME" | "SPECIFIC" | "CATEGORY" | "NO"'
@@ -99,7 +100,7 @@ def main():
             fail(f"{t}: expected 300 unique cases")
         sets[t] = (d[:5], b[:3]) if SMOKE else (d, b)
     if len({frozenset(r["id"] for r in v) for v in recs.values()}) != 1:
-        fail("the three models were not evaluated on the same cases")
+        fail("the models were not evaluated on the same cases")
     if FAILS:
         sys.exit("stopping before the GPU work")
 
@@ -157,7 +158,7 @@ def main():
             rk = [jd.get(r["id"], strict_rank(r["truth"], names5(r)) if "out" in r else 0) for r in recs[t]]
             print(f"{kind.upper()}_RANKS " + json.dumps({"tag": t, "judged": len(jd), "judged_hits": sum(x > 0 for x in jd.values()),
                   "top1": round(sum(x == 1 for x in rk) / 3, 1), "top3": round(sum(0 < x <= 3 for x in rk) / 3, 1), "top5": round(sum(x > 0 for x in rk) / 3, 1)}))
-        for a, b in (("base", "armB"), ("nbA", "armB"), ("base", "nbA")):
+        for a, b in PAIRS:
             print(f"{kind.upper()}_COMPARE " + json.dumps(compare.compare(out, a, b)))
     for t in TAGS:
         for kind, s in zip(("disputed", "bothwrong"), sets[t]):
