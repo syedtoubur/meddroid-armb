@@ -1,0 +1,207 @@
+"""One round of the generate -> check -> train -> exam loop (Syed's plan, 23 Dec).
+
+armD chooses the disease NAMES from the case text alone. Everything else in a training answer (facts, "against", codes, red flags) is written and
+checked by the teacher and the existing harness (rewrite.py, reviewer.py). The answer key is used only afterwards:
+  - the right disease is among armD's names  -> it goes to the top in armD's own wording;
+  - it is missing (or only named too broadly) -> the confirmed name goes to the top, armD's four other names stay;
+  - the case text does not support it at all  -> the patient is left out (nothing to learn from a guess).
+Why: names written by the big teacher were nearly unpredictable for the small model, which made its lists collapse into repeats.
+"""
+from __future__ import annotations
+
+import collections
+import copy
+import json
+import random
+import re
+
+import meddroid_eval as M
+import rewrite
+from armb import DX_KEYS, _compact, official_case
+from checks import VAGUE, same_disease
+from common import keep_row, looks_like_diagnosis, make_case, normalise_dx, use_split_layout
+from judge import PROMPT as SAME_PROMPT
+from select_cases import article_excerpt
+from common import alternatives
+
+HIT = ("SAME", "SPECIFIC")
+
+
+# ---------------------------------------------------------------- 1 which patients
+def key(s) -> str:
+    """One key per disease: word order, plural 's and British spelling do not matter."""
+    t = normalise_dx(str(s)).lower().replace("tumour", "tumor").replace("haem", "hem").replace("oedema", "edema").replace("'s", "").replace("’s", "")
+    return " ".join(sorted(re.findall(r"[a-z0-9]+", t)))
+
+
+def _shingles(t, n=8):
+    w = re.findall(r"[a-z0-9]+", t.lower())
+    return {" ".join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def pick(rows, exclude, n_dis=50, n_learn=3, n_exam=2, seed=42):
+    """rows: train.parquet records. Returns (learn, exam, stats): different patients of the same diseases, never the same or a copied text."""
+    st, groups = collections.Counter(), collections.defaultdict(list)
+    for r in rows:
+        i, truth = str(r["pmcid"]), normalise_dx(str(r["final_diagnosis"]).strip())
+        if i in exclude: st["used before, or val/test"] += 1; continue
+        if not keep_row(str(r["case_prompt"]), str(r["final_diagnosis"])): st["length"] += 1; continue
+        if not looks_like_diagnosis(truth) or truth.lower() in VAGUE: st["not one clear disease name"] += 1; continue
+        if truth.lower() in re.sub(r"\s+", " ", str(r["case_prompt"])).lower(): st["case states the answer"] += 1; continue
+        groups[key(truth)].append(r)
+    rng, out, need = random.Random(seed), {"learn": [], "exam": []}, n_learn + n_exam
+    keys = sorted(k for k, v in groups.items() if len(v) >= need); st["diseases with enough patients"] = len(keys); rng.shuffle(keys)
+    done = 0
+    for k in keys:
+        g, seen, rs = groups[k][:], [], []
+        rng.shuffle(g)
+        for r in g:
+            s = _shingles(str(r["case_prompt"]))
+            if any(len(s & x) > 0.05 * min(len(s), len(x)) for x in seen): st["text shared with another patient"] += 1; continue
+            seen.append(s); rs.append(r)
+            if len(rs) == need: break
+        if len(rs) < need: continue
+        for part, sub in (("learn", rs[:n_learn]), ("exam", rs[n_learn:])):
+            for r in sub:
+                truth = normalise_dx(str(r["final_diagnosis"]).strip())
+                out[part].append({"id": str(r["pmcid"]), **make_case(r["case_prompt"]), "truth": str(r["final_diagnosis"]).strip(), "truth_norm": truth, "disease": k,
+                                  "alternatives": alternatives(r.get("diagnostic_reasoning"), truth), "article": article_excerpt(r.get("text")), "scenario": "none", "wd": None})
+        done += 1
+        if done == n_dis: break
+    st["diseases taken"] = done
+    return out["learn"], out["exam"], st
+
+
+# ---------------------------------------------------------------- 2 armD's names
+def prompt_of(c) -> str:
+    return M.p_dx(M.case_text(official_case(c)))
+
+
+def names_of(raw) -> list:
+    """Diagnosis names of one (possibly cut) answer, at most 5."""
+    out = []
+    for x in re.findall(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"', raw)[:5]:
+        try: x = json.loads(f'"{x}"')
+        except ValueError: pass
+        x = re.sub(r"\s+", " ", x).strip()
+        if x: out.append(x)
+    return out
+
+
+def _usable(n) -> bool:
+    return 3 <= len(n) <= 90 and n.lower() not in VAGUE and not re.match(r"other\b|unknown|condition$|none$", n, re.I)
+
+
+def settle_names(c, tries, label) -> dict:
+    """tries: the name lists armD wrote for one patient. label(truth, name) -> SAME | SPECIFIC | CATEGORY | NO.
+    Returns the five names for training and how they came about."""
+    tries = [[n for n in t if _usable(n)] for t in tries]; tries = [t for t in tries if t]
+    if not tries:
+        return {"names": [], "how": "no list"}
+    lab = {n: label(c["truth_norm"], n) for n in dict.fromkeys(x for t in tries for x in t)}
+    differ = lambda t: sum(not any(same_disease(x, y) for y in t[:i]) for i, x in enumerate(t))  # noqa: E731
+    hits = sorted((t.index(n), -differ(t), k, n) for k, t in enumerate(tries) for n in t if lab[n] in HIT)
+    own_clean = any(any(lab[n] in HIT for n in t) and len(t) == 5 and differ(t) == 5 for t in tries)
+    base = hits[0][2] if hits else max(range(len(tries)), key=lambda k: differ(tries[k]))
+    top = hits[0][3] if hits else c["truth_norm"]
+    freq = collections.Counter(n.lower() for t in tries for n in set(t)); first = {}
+    for k, t in enumerate([tries[base]] + tries):
+        for i, n in enumerate(t): first.setdefault(n, (k > 0, -freq[n.lower()] if k else 0, i))
+    names = [top]
+    for n in sorted(first, key=first.get):                      # first the base list in its own order, then the names armD wrote most often
+        if len(names) == 5: break
+        if lab[n] == "NO" and not any(same_disease(n, x) for x in names): names.append(n)
+    return {"names": names, "how": "own" if hits else "added", "own_clean": own_clean, "tries_with_right": sum(any(lab[n] in HIT for n in t) for t in tries), "tries": len(tries),
+            "tries_five_different": sum(len(t) == 5 and differ(t) == 5 for t in tries), "broader_only": not hits and "CATEGORY" in lab.values()}
+
+
+def ask_label(llm, truth, name) -> str:
+    raw = llm([{"role": "user", "content": SAME_PROMPT.format(truth=truth, name=name)}], 8, 0.0).upper()
+    m = re.search(r"SAME|SPECIFIC|CATEGORY|\bNO\b", raw)
+    return m.group(0) if m else "NO"
+
+
+def ask_support(llm, c, name) -> bool:
+    raw = llm([{"role": "user", "content": f"CASE\n{M.case_text(official_case(c))}\n\nA careful specialist has only this CASE. Do its facts give a real reason to put \"{name}\" among the five most likely diagnoses? "
+                f"Say NO if nothing in the CASE points to it or the organ does not fit. Answer YES or NO."}], 8, 0.0)
+    return raw.strip().upper().startswith("YES")
+
+
+# ---------------------------------------------------------------- 3 the teacher writes the evidence for these names
+def fill(c, names, llm, rec) -> dict:
+    case = official_case(c); text = M.case_text(case)
+    c = {**c, "truth_norm": names[0]}
+    prompt = f"""A list of possible diagnoses for the CASE below is fixed. Write the evidence for it.
+DIAGNOSES (keep these names, exactly as written, in this order)
+{chr(10).join(f"{i + 1}. {n}" for i, n in enumerate(names))}
+
+RULES
+1. "facts": 4 to 12 short facts copied from the CASE (each at most 12 words), with ids f1, f2, ... and "source" History, Examination or Lab results.
+2. For each diagnosis "facts" holds the ids that speak for THIS diagnosis. Different diagnoses rest on different facts; never give all of them the same ids.
+3. "against": at most 25 words, in your own words; one real fact from the CASE that argues against this diagnosis, or the key finding it fails to explain. A different sentence for each diagnosis. Use the words and numbers of the CASE. Never "consistent with", "supports" or "does not clearly explain".
+4. "likelihood": honest numbers going down from first to last; at most 70 for the first.
+5. "icd10": your best ICD-10-CM code, different for each diagnosis.
+6. Use only what the CASE states. Never say that a diagnosis is confirmed.
+
+CASE
+{text}
+
+Reply with JSON only: {{"facts":[{{"id":"f1","text":"short fact","source":"History"}}],"differential":[{{"name":"name","icd10":"code","likelihood":60,"facts":["f1"],"against":"one sentence"}}]}}"""
+
+    def build(o):
+        F = [{"id": str(f["id"]), "text": str(f["text"]).strip(), "source": str(f.get("source") or "History")} for f in o["facts"]]
+        return {"differential": [{"name": n, "icd10": str(d["icd10"]).strip().upper(), "likelihood": int(d["likelihood"]), "facts": [str(x) for x in d["facts"]], "against": str(d["against"]).strip(), "working": False}
+                                 for n, d in zip(names, o["differential"])], "redFlags": ["none"], "anchoring": None, "facts": F}
+
+    def check(o):
+        try:
+            if len(o["differential"]) != len(names): return [f"give exactly {len(names)} entries, one for each name"]
+            if [key(d["name"]) for d in o["differential"]] != [key(n) for n in names]: return ["the names must stay exactly as given and in the same order"]
+            r = build(o)
+        except (KeyError, TypeError, ValueError) as e:
+            return [f"a field is missing or has the wrong type: {e!r}"]
+        p, ids = [], {f["id"] for f in r["facts"]}
+        if not 4 <= len(ids) <= 12: p.append("give 4 to 12 facts")
+        for d in r["differential"]:
+            if not d["facts"] or set(d["facts"]) - ids: p.append(f"{d['name']}: cite at least one existing fact id")
+        if len({tuple(sorted(d["facts"])) for d in r["differential"]}) < 3: p.append("the diagnoses rest on the same facts; cite for each one the facts that speak for it")
+        ag = [d["against"].lower() for d in r["differential"]]
+        if len(set(ag)) < len(ag): p.append("the same 'against' sentence is used twice; write a different one for each diagnosis")
+        # codes, red flags and repeated names have their own steps later
+        return p + [x for x in rewrite._problems(c, r, text, c.get("article", ""), rec) if not re.search(r"ICD-10|red ?flag|duplicates |repeats another", x, re.I)]
+    rec.setdefault("calls", 0); rec.setdefault("log", []); rec.setdefault("_code_ok", set())
+    return build(rewrite._step(llm, prompt, check, 1600, rec, "fill"))
+
+
+def make_answer(c, s, llm):
+    """The complete training answer for one patient: names s["names"] -> evidence -> codes, red flags and all final checks. Returns (job, record)."""
+    pre, job = {}, {"key": c["id"], "kind": "twin", "case": {**copy.deepcopy(c), "truth_norm": s["names"][0]}, "old": {}, "old_wd": None, "wd_dropped": False}
+    try:
+        job["old"] = {"dx": {"response": _compact(fill(c, s["names"], llm, pre), DX_KEYS)}, "provenance": "armD-names"}
+        r = rewrite.rewrite_case(job, llm)
+    except ValueError as e:
+        r = {"id": c["id"], "kind": "twin", "scenario": "none", "truth": c["truth_norm"], "wd": None, "status": "drop", "why": str(e)[:300], "calls": 0, "log": [], "repairs": [], "codes": [], "layout": "?", "seconds": 0}
+    except Exception as e:  # noqa: BLE001 - one bad case must not stop the run
+        r = {"id": c["id"], "kind": "twin", "scenario": "none", "truth": c["truth_norm"], "wd": None, "status": "drop", "why": f"error: {e!r}"[:300], "calls": 0, "log": [], "repairs": [], "codes": [], "layout": "?", "seconds": 0}
+    r["calls"] += pre.get("calls", 0); r["log"] = pre.get("log", []) + r["log"]; r["names"] = s
+    return job, r
+
+
+def left_names(r) -> int:
+    """How many names of a finished answer are not armD's (or the confirmed one): the teacher had to replace a refused entry."""
+    have = {n.lower() for n in r["names"]["names"]}
+    return sum(d["name"].lower() not in have for d in json.loads(r["dx"]["response"])["differential"])
+
+
+# ---------------------------------------------------------------- 4 old pairs that keep the other skills alive
+def replay(pairs, n_wd=75, n_qt=75, seed=42) -> list:
+    """Working-diagnosis answers (half right, half wrong) and question/test answers of the first data set. Plain diagnosis answers are not replayed:
+    their names are the big teacher's."""
+    rng, dx = random.Random(seed), collections.defaultdict(list)
+    for p in pairs:
+        if p["kind"] == "dx":
+            a = json.loads(p["response"])["anchoring"]
+            if a: dx[a["supported"]].append(p)
+    qt = [p for p in pairs if p["kind"] == "qt"]
+    out = rng.sample(dx[True], min(n_wd // 2, len(dx[True]))) + rng.sample(dx[False], min(n_wd - n_wd // 2, len(dx[False]))) + rng.sample(qt, min(n_qt, len(qt)))
+    return out
