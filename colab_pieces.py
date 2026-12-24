@@ -73,7 +73,7 @@ def main(kind):
     if kind == "names":
         import llamabin, round_lib as L
         tries = int(os.environ.get("ROUND_TRIES", "4")); T = name_tasks(json.load(open(glob.glob(f"{IN}/round*_cases.json")[0])), tries)
-        p, comp = llamabin.serve(g, 8, 4096, log_path="/content/llama.log")
+        p, comp = llamabin.serve(g, 8, 4096, port=8099, log_path="/content/llama.log")   # Colab itself uses 8080
         def do(x):
             c, k = x
             raw = comp(f"<start_of_turn>user\n{L.prompt_of(c)}<end_of_turn>\n<start_of_turn>model\n", 1100, float(os.environ.get("ROUND_TEMP", "0.7")), seed=1000 + k, stop=["<end_of_turn>", "<start_of_turn>", '"redFlags"'])["content"]
