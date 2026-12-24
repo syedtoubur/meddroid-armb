@@ -8,7 +8,7 @@ import huggingface_hub, llamabin, round_lib as L, run_judge, test_harness, test_
 NO = os.environ.get("ROUND_NO", "1"); F = lambda p: sorted(glob.glob(f"/kaggle/input/**/{p}", recursive=True) + glob.glob(f"/kaggle/working/{p}"))
 D = json.load(open(F(f"round{NO}_cases.json")[0])); C = D["learn"]; POOL = sorted({c["truth_norm"] for c in C}); test_harness.ALL.extend(POOL)
 OWN = [(L.M.case_text(L.official_case(c)), L.M.case_text(L.official_case(L.bare(c))), c) for c in C]; KNOWN = {x[:2]: x[2] for x in run_judge.CONTROLS}; SAME = [re.escape(x) for x in re.split(r"\{truth\}|\{name\}", L.SAME_PROMPT.replace("{{", "{").replace("}}", "}"))]
-calls = collections.Counter()
+calls, TEACHERS = collections.Counter(), {}
 
 
 class Proc:
@@ -17,7 +17,7 @@ class Proc:
 
 
 def chat(messages, mt, temp, **kw):
-    t = messages[0]["content"]; m = re.fullmatch("(.*)".join(SAME), t, re.S); seed = zlib.crc32(t.encode()) % 1000
+    t = messages[0]["content"]; m = re.fullmatch("(.*)".join(SAME), t, re.S); seed = zlib.crc32(t.encode())
     if m:
         a, b = (m.group(1), m.group(2)) if L.SAME_PROMPT.index("{truth}") < L.SAME_PROMPT.index("{name}") else (m.group(2), m.group(1)); calls["name check"] += 1
         out = KNOWN.get((a, b)) or ("SAME" if L.key(a) == L.key(b) else "NO")
@@ -25,7 +25,7 @@ def chat(messages, mt, temp, **kw):
         calls["support"] += 1; assert "Doctor's working diagnosis" not in t, "the support question must not show the doctor's opinion"
         c = next(c for _, b, c in OWN if b in t); out = "YES" if f'put "{c["truth_norm"]}"' in t and zlib.crc32(c["id"].encode()) % 5 else "NO"
     else:
-        calls["teacher"] += 1; out = test_round.teacher(seed)(messages, mt, temp)
+        calls["teacher"] += 1; out = TEACHERS.setdefault(seed, test_round.teacher(seed))(messages, mt, temp)      # the same question again (a correction) goes to the same teacher
     return {"choices": [{"message": {"content": out}}]}
 
 
