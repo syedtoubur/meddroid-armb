@@ -1,12 +1,13 @@
 # Round data on Kaggle T4 x2: armD writes names -> the teacher checks them and writes the evidence -> Baichuan reviews -> round_train.jsonl.
 # The first GATE patients are the small test: when they are not good enough the run stops there and saves the GPU time.
-#   env: ROUND_GGUF (model that writes the names), ROUND_TRIES (default 4), ROUND_TEMP (default 0.7)
+#   env: ROUND_GGUF (model that writes the names), ROUND_TRIES (default 4), ROUND_TEMP (default 0.7), ROUND_NO (default 1; reads round<NO>_cases.json), ROUND_MIN (answers needed, default 90)
 import collections, fnmatch, glob, hashlib, json, os, random, re, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 CODE = os.environ.get("CODE", "/kaggle/working/code"); sys.path.insert(0, CODE)
 W, TMP, NP, GATE = "/kaggle/working", "/kaggle/tmp", 8, 16
 TRIES, TEMP = int(os.environ.get("ROUND_TRIES", "4")), float(os.environ.get("ROUND_TEMP", "0.7"))
+NO, MIN = os.environ.get("ROUND_NO", "1"), int(os.environ.get("ROUND_MIN", "90"))
 T0 = time.time(); FAILS = []
 def fail(m): FAILS.append(m); print("FAIL:", m, flush=True)
 def find(p): return sorted(glob.glob(f"/kaggle/input/**/{p}", recursive=True))
@@ -16,7 +17,7 @@ def each(f, xs):
 import icdlook, llamabin, report, reviewer, rewrite, round_lib as L
 from run_judge import CONTROLS
 print("official ICD entries", len(icdlook.book().docs), flush=True)
-learn = json.load(open(find("round1_cases.json")[0]))["learn"]; random.Random(7).shuffle(learn)
+learn = json.load(open(find(f"round{NO}_cases.json")[0]))["learn"]; random.Random(7).shuffle(learn)
 pairs_old = [json.loads(x) for x in open(find("train_pairs_armC_final.jsonl")[0]) if x.strip()]
 
 RESUME = os.environ.get("ROUND_RESUME") == "1"       # finish an earlier run: only answers lost in the writing step are written again
@@ -74,7 +75,9 @@ if not RESUME:
     print("NAMES " + json.dumps({"patients": len(v), "right disease named by armD in some try": cnt(lambda x: x["how"] == "own"), "a clean right list in some try": cnt(lambda x: x.get("own_clean")), "confirmed name must be added": cnt(lambda x: x["how"] == "added"),
           "of these named too broadly": cnt(lambda x: x.get("broader_only")), "added but not supported by the case (left out)": sum(names[i]["how"] == "added" and not sup[i] for i in names),
           "tries with the right disease": sum(x.get("tries_with_right", 0) for x in v), "tries with five different": sum(x.get("tries_five_different", 0) for x in v), "tries": sum(x.get("tries", 0) for x in v), "full five names": cnt(lambda x: len(x["names"]) == 5)}), flush=True)
-    work = [c for c in learn if len(names[c["id"]]["names"]) >= 4 and (names[c["id"]]["how"] == "own" or sup[c["id"]])]
+    # a right working diagnosis must be supported by the case itself: the model names it because it was told, and must not learn to agree without a reason
+    work = [c for c in learn if len(names[c["id"]]["names"]) >= 4 and (sup[c["id"]] or (names[c["id"]]["how"] == "own" and c["scenario"] != "right"))]
+    count = lambda x: dict(collections.Counter(c["scenario"] for c in x)); print("WORKING DIAGNOSIS patients", count(learn), "to write", count(work), "| given wrong one not really wrong", cnt(lambda x: x["how"].startswith("the working")), flush=True)  # noqa: E731
     print("to write", len(work), "at", mins(), "min", flush=True)
 else:
     names = {r["id"]: r["names"] for r in before}; lost = {r["id"] for r in before if r["status"] != "ok" and r.get("why", "").startswith("fill:")}
@@ -111,12 +114,14 @@ if srv: srv.terminate()
 again = {r["id"] for r in done}; done.extend(r for r in before if r["id"] not in again)
 with open(f"{W}/round_records.jsonl", "w") as fo:
     for r in done: fo.write(json.dumps(r, ensure_ascii=False) + "\n")
-ok = kept(); new = [{**r["dx"], "meta": {"scenario": "none", "source": "round1-" + r["names"]["how"], "kind": "round", "layout": r["layout"]}} for r in ok]; old = L.replay(pairs_old)
+ok = kept(); new = [{**r["dx"], "meta": {"scenario": r["scenario"], "source": f"round{NO}-" + r["names"]["how"], "kind": "round", "layout": r["layout"]}} for r in ok]; old = L.replay(pairs_old, seed=41 + int(NO))
 with open(f"{W}/round_train.jsonl", "w") as fo:
     for p in new + old: fo.write(json.dumps(p, ensure_ascii=False) + "\n")
 if done: report.show(report.summary(done), "FINAL REPORT")
-print("ROUND_JSON " + json.dumps({"patients": len(learn), "answers kept": len(ok), "by kind": dict(collections.Counter(r["names"]["how"] for r in ok)), "names the teacher had to replace": sum(L.left_names(r) for r in ok), "names in all": 5 * len(ok),
+print("ROUND_JSON " + json.dumps({"patients": len(learn), "answers kept": len(ok), "by kind": dict(collections.Counter(r["names"]["how"] for r in ok)), "by working diagnosis": dict(collections.Counter(r["scenario"] for r in ok)), "names the teacher had to replace": sum(L.left_names(r) for r in ok), "names in all": 5 * len(ok),
       "old pairs replayed": len(old), "training pairs": len(new) + len(old), "sha256": hashlib.sha256(open(f"{W}/round_train.jsonl", "rb").read()).hexdigest(), "minutes": mins()}), flush=True)
 for r in done[::6]: print("RW " + json.dumps({k: r.get(k) for k in ("id", "truth", "status", "why", "names", "new", "review1")}, ensure_ascii=False))
-if len(ok) < 90: fail(f"only {len(ok)} new answers, at least 90 are needed")
+if len(ok) < MIN: fail(f"only {len(ok)} new answers, at least {MIN} are needed")
+for sc in {c["scenario"] for c in learn}:
+    if sum(r["scenario"] == sc for r in ok) < MIN / 6: fail(f"too few answers with working diagnosis: {sc}")
 print("ROUND DATA RESULT:", "FAILED " + str(FAILS) if FAILS else "OK", flush=True)

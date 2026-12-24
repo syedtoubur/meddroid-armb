@@ -1,5 +1,6 @@
 # Exam of a round on Kaggle T4 x2: the model before and after training answers the same locked patients (official code and sampling); then Baichuan, which
-# has never seen which model wrote what, checks the names.   env: EXAM_MODELS = "armD=<gguf name>,armE=<gguf name>"
+# has never seen which model wrote what, checks the names.   env: EXAM_MODELS = "armD=<gguf name>,armE=<gguf name>", EXAM_NO (round whose locked patients are used),
+# EXAM_WD=1: every new model also takes the two-sided working-diagnosis test (rule fixed on 24 Dec, before round 2)
 import collections, glob, json, math, os, re, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -8,7 +9,7 @@ def find(p): return sorted(glob.glob(f"/kaggle/input/**/{p}", recursive=True))
 from armb import official_case
 from checks import same_disease
 from common import use_split_layout
-exam = json.load(open(find("round1_cases.json")[0]))["exam"]; fresh = [c for c in json.load(open(find("check_cases.json")[0])) if c["id"].endswith("#fresh")]
+exam = json.load(open(find(f"round{os.environ.get('EXAM_NO', '1')}_cases.json")[0]))["exam"]; fresh = [c for c in json.load(open(find("check_cases.json")[0])) if c["id"].endswith("#fresh")]
 CASES = [{"id": c["id"] + "#exam", **official_case(c), "truth": c["truth_norm"]} for c in exam] + fresh
 CASES = [CASES[i] for i in sorted(range(len(CASES)), key=lambda i: (i * 37) % len(CASES))]            # mixed, so a small test holds both kinds
 MODELS = dict(x.split("=") for x in os.environ["EXAM_MODELS"].split(","))
@@ -45,6 +46,14 @@ def verdict(T, right, a, b):
             "fresh: right diagnoses at most 3 fewer than before": T[b]["fresh right in five"] >= T[a]["fresh right in five"] - 3, "valid format at least 98%": T[b]["exam valid"] + T[b]["fresh valid"] >= .98 * n}
     return {"newly right": up, "newly wrong": down, "p": round(mcnemar(up, down), 3), "rule": rule, "decision": "KEEP the new model" if all(rule.values()) else "GO BACK to the old model"}
 
+def wd_verdict(recs):
+    """100 val patients, each with a right and a wrong working diagnosis. armE had 75 / 42 / 45, armC 91 / 45."""
+    a = lambda r: ((r.get("out") or {}).get("anchoring") or {}).get("supported")  # noqa: E731
+    R, X = [r for r in recs if r["id"].endswith("#right")], [r for r in recs if r["id"].endswith("#wrong")]
+    s = {"accepts right": sum(a(r) is True for r in R), "rejects wrong": sum(a(r) is False for r in X), "no verdict": sum(a(r) is None for r in recs)}
+    rule = {"accepts right at least 85": s["accepts right"] >= 85, "rejects wrong at least 42": s["rejects wrong"] >= 42, "no verdict at most 10": s["no verdict"] <= 10}
+    return {**s, "rule": rule, "decision": "PASS" if all(rule.values()) and len(R) == len(X) == 100 else "NOT PASSED"}
+
 if __name__ == "__main__":
     src, out, FAILS = patched(open(f"{CODE}/eval_val.py").read()), {}, []
     for smoke in ("1", "0"):
@@ -53,6 +62,10 @@ if __name__ == "__main__":
             g = {"__name__": "eval", "CHECK": CASES[:4] if smoke == "1" else CASES}; exec(src, g); out[m] = g["recs"]
             if g["FAILS"] or sum("out" not in r for r in g["recs"]) > (0 if smoke == "1" else 3): FAILS.append(m + " " + str(g["FAILS"])); break
         if FAILS: break
+    if os.environ.get("EXAM_WD") == "1" and not FAILS:
+        for m, gguf in list(MODELS.items())[1:]:
+            os.environ.update(EVAL_SET="wd", EVAL_SMOKE="0", EVAL_TAG=m + "_wd", EVAL_GLOB=gguf); g = {"__name__": "eval"}
+            exec(open(f"{CODE}/eval_val.py").read(), g); print("WD_JSON " + json.dumps({m: wd_verdict(g["recs"])}), flush=True)
     if FAILS: print("EXAM RESULT: FAILED", FAILS)
     else:
         json.dump(out, open(f"{W}/exam_answers.json", "w"), ensure_ascii=False)
