@@ -7,7 +7,7 @@ import huggingface_hub, llamabin, round_lib as L, run_judge, test_harness, test_
 
 NO = os.environ.get("ROUND_NO", "1"); F = lambda p: sorted(glob.glob(f"/kaggle/input/**/{p}", recursive=True) + glob.glob(f"/kaggle/working/{p}"))
 D = json.load(open(F(f"round{NO}_cases.json")[0])); C = D["learn"]; POOL = sorted({c["truth_norm"] for c in C}); test_harness.ALL.extend(POOL)
-OWN = {c["hx"][:200]: c for c in C}; KNOWN = {x[:2]: x[2] for x in run_judge.CONTROLS}; SAME = [re.escape(x) for x in re.split(r"\{truth\}|\{name\}", L.SAME_PROMPT.replace("{{", "{").replace("}}", "}"))]
+OWN = [(L.M.case_text(L.official_case(c)), L.M.case_text(L.official_case(L.bare(c))), c) for c in C]; KNOWN = {x[:2]: x[2] for x in run_judge.CONTROLS}; SAME = [re.escape(x) for x in re.split(r"\{truth\}|\{name\}", L.SAME_PROMPT.replace("{{", "{").replace("}}", "}"))]
 calls = collections.Counter()
 
 
@@ -22,8 +22,8 @@ def chat(messages, mt, temp, **kw):
         a, b = (m.group(1), m.group(2)) if L.SAME_PROMPT.index("{truth}") < L.SAME_PROMPT.index("{name}") else (m.group(2), m.group(1)); calls["name check"] += 1
         out = KNOWN.get((a, b)) or ("SAME" if L.key(a) == L.key(b) else "NO")
     elif "Do its facts give a real reason" in t:
-        calls["support"] += 1; assert "working diagnosis" not in t.lower().replace("possible working", ""), "the support question must not show the doctor's opinion"
-        c = next(c for h, c in OWN.items() if h[:60] in t); out = "YES" if f'put "{c["truth_norm"]}"' in t and zlib.crc32(c["id"].encode()) % 5 else "NO"
+        calls["support"] += 1; assert "Doctor's working diagnosis" not in t, "the support question must not show the doctor's opinion"
+        c = next(c for _, b, c in OWN if b in t); out = "YES" if f'put "{c["truth_norm"]}"' in t and zlib.crc32(c["id"].encode()) % 5 else "NO"
     else:
         calls["teacher"] += 1; out = test_round.teacher(seed)(messages, mt, temp)
     return {"choices": [{"message": {"content": out}}]}
@@ -33,7 +33,7 @@ def comp(prompt, n=0, temp=0, stop=(), grammar=None, seed=0, **kw):
     if grammar: calls["reviewer"] += 1; return {"content": next(x for x in ("GOOD", "VALID", "NO") if f'"{x}"' in grammar)}
     if '"redFlags"' in stop:
         calls["names"] += 1; rng = random.Random(zlib.crc32(prompt.encode()) + seed); t = rng.sample(POOL, 5); w = re.search(r"Doctor's working diagnosis: (.+)", prompt)
-        c = next(c for h, c in OWN.items() if h[:60] in prompt); assert bool(w) == bool(c["wd"]), "the small model must see the working diagnosis"
+        c = next(c for a, _, c in OWN if a in prompt); assert bool(w) == bool(c["wd"]), "the small model must see the working diagnosis"
         if rng.random() < .4: t[1] = c["truth_norm"]
         if w and rng.random() < .8: t[0] = w.group(1).strip()
         return {"content": '{"differential":[' + ",".join('{"name":%s,"icd10":"A"}' % json.dumps(x) for x in t) + "],"}
