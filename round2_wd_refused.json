@@ -1,5 +1,5 @@
 {
- "_about": "Wrong working diagnoses refused after reading them (not a disease, only a partly wrong answer, or unrelated to the complaint). The next alternative of the doctors is used, or another patient.",
+ "_about": "Wrong working diagnoses refused after reading them (not a disease, only a partly wrong answer, or unrelated to the complaint). The next alternative of the doctors is used, or another patient. '*': none of this patient's alternatives is usable.",
  "PMC11375565": [
   "Urine volume artifact"
  ],
@@ -7,7 +7,7 @@
   "COVID-19 vaccination"
  ],
  "PMC9562321": [
-  "Graves’ disease"
+  "*"
  ],
  "PMC8844709": [
   "Spondyloarthropathy"
@@ -16,18 +16,21 @@
   "Abscess"
  ],
  "PMC7868606": [
-  "Life-threatening aerodigestive tract rupture"
+  "*"
  ],
  "PMC4881402": [
   "Fibrohistiocytic tumor"
  ],
  "PMC5184840": [
-  "Statin-induced liver injury"
+  "*"
  ],
  "PMC4194386": [
-  "Adrenal insufficiency"
+  "*"
  ],
  "PMC3056806": [
   "Secondary metastatic peri-articular calcification"
+ ],
+ "PMC11723726": [
+  "Metastatic calcification secondary to tumor"
  ]
 }

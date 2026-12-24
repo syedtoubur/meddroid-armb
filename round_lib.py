@@ -91,7 +91,7 @@ def wrong_wd(c, refused=()):
     """A believable wrong working diagnosis: a disease the treating doctors themselves considered and excluded, first the one they suspected at the start."""
     for a in sorted(c["alternatives"], key=lambda a: not a["initial"]):
         n = normalise_dx(a["name"])
-        if (n not in refused and looks_like_diagnosis(n) and _usable(n) and len(n.split()) <= 5 and not re.search(r"[()\[\]/;]", n) and not same_disease(n, c["truth_norm"]) and not truth_rank(c["truth_norm"], [n])
+        if (n not in refused and "*" not in refused and looks_like_diagnosis(n) and _usable(n) and len(n.split()) <= 5 and not re.search(r"[()\[\]/;]", n) and not same_disease(n, c["truth_norm"]) and not truth_rank(c["truth_norm"], [n])
                 and not re.search(r"\b(?:tumou?rs|cancers|masses|lesions|diseases|disorders|infections|conditions|causes|process|artifacts?|artefacts?|vaccination|therapy|treatment|etiolog\w*|patholog\w*|malignanc\w*)$", n, re.I)
                 and not _is_background(n, c["hx"])):
             return n
