@@ -1,6 +1,7 @@
 # Round data on Kaggle T4 x2: armD writes names -> the teacher checks them and writes the evidence -> Baichuan reviews -> round_train.jsonl.
 # The first GATE patients are the small test: when they are not good enough the run stops there and saves the GPU time.
-#   env: ROUND_GGUF (model that writes the names), ROUND_TRIES (default 4), ROUND_TEMP (default 0.7), ROUND_NO (default 1; reads round<NO>_cases.json), ROUND_MIN (answers needed, default 90)
+#   env: ROUND_GGUF (model that writes the names), ROUND_TRIES (default 4), ROUND_TEMP (default 0.7), ROUND_NO (default 1; reads round<NO>_cases.json), ROUND_MIN (answers needed, default 90),
+#        ROUND_NAMES=1: the name lists were written before (colab_pieces.py) and are read from names_raw.json
 import collections, fnmatch, glob, hashlib, json, os, random, re, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -24,7 +25,10 @@ RESUME = os.environ.get("ROUND_RESUME") == "1"       # finish an earlier run: on
 before = [json.loads(x) for x in open(find("round_records.jsonl")[0]) if x.strip()] if RESUME else []
 
 # ---- 1 the small model writes names from the case text alone (one server per GPU; writing stops after the list)
-if not RESUME:
+if os.environ.get("ROUND_NAMES") == "1":
+    tries = json.load(open(find("names_raw.json")[0])); assert set(tries) == {c["id"] for c in learn} and all(len(v) == TRIES for v in tries.values()), "the name lists do not belong to these patients"
+    print("name lists read:", sum(len(v) for v in tries.values()), flush=True)
+elif not RESUME:
     g = find(os.environ["ROUND_GGUF"])[0]; print("names by", g, flush=True)
     S = [llamabin.serve(g, NP, 4096, port=8080 + k, extra=("-ts", "1,0" if k == 0 else "0,1"), log_path=f"{W}/llama_small{k}.log") for k in (0, 1)]
     def write(x):
