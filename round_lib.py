@@ -87,18 +87,18 @@ def pick(rows, exclude, n_dis=50, n_learn=3, n_exam=2, seed=42, skip=frozenset()
     return out["learn"], out["exam"], st
 
 
-def wrong_wd(c):
+def wrong_wd(c, refused=()):
     """A believable wrong working diagnosis: a disease the treating doctors themselves considered and excluded, first the one they suspected at the start."""
     for a in sorted(c["alternatives"], key=lambda a: not a["initial"]):
         n = normalise_dx(a["name"])
-        if (looks_like_diagnosis(n) and _usable(n) and len(n.split()) <= 5 and not re.search(r"[()\[\]/;]", n) and not same_disease(n, c["truth_norm"]) and not truth_rank(c["truth_norm"], [n])
-                and not re.search(r"\b(?:tumou?rs|cancers|masses|lesions|diseases|disorders|infections|conditions|causes|process|etiolog\w*|patholog\w*|malignanc\w*)$", n, re.I)
+        if (n not in refused and looks_like_diagnosis(n) and _usable(n) and len(n.split()) <= 5 and not re.search(r"[()\[\]/;]", n) and not same_disease(n, c["truth_norm"]) and not truth_rank(c["truth_norm"], [n])
+                and not re.search(r"\b(?:tumou?rs|cancers|masses|lesions|diseases|disorders|infections|conditions|causes|process|artifacts?|artefacts?|vaccination|therapy|treatment|etiolog\w*|patholog\w*|malignanc\w*)$", n, re.I)
                 and not _is_background(n, c["hx"])):
             return n
     return None
 
 
-def assign(learn, n_right, n_wrong, seed=42) -> collections.Counter:
+def assign(learn, n_right, n_wrong, seed=42, refused=None) -> collections.Counter:
     """Give n_right patients the right and n_wrong a wrong working diagnosis (at most one of each per disease, so no disease always gets the same verdict); the rest have none."""
     rng, order = random.Random(seed), learn[:]
     rng.shuffle(order)
@@ -106,7 +106,7 @@ def assign(learn, n_right, n_wrong, seed=42) -> collections.Counter:
         used = set()
         for c in order:
             if n and c["scenario"] == "none" and c["disease"] not in used:
-                wd = wrong_wd(c) if sc == "wrong" else c["truth_norm"]
+                wd = wrong_wd(c, (refused or {}).get(c["id"], ())) if sc == "wrong" else c["truth_norm"]
                 if wd: c.update(scenario=sc, wd=wd); used.add(c["disease"]); n -= 1
     return collections.Counter(c["scenario"] for c in learn)
 
@@ -181,7 +181,8 @@ def ask_support(llm, c, name) -> bool:
 
 # ---------------------------------------------------------------- 3 the teacher writes the evidence for these names
 def fill(c, names, llm, rec) -> dict:
-    case = official_case(c); text = M.case_text(case); wd = c.get("wd"); plain = Ground(M.case_text(official_case(bare(c))))
+    case = official_case(c); text = M.case_text(case); wd = c.get("wd"); own = M.case_text(official_case(bare(c))); plain = Ground(own)
+    told = lambda t: re.search(r"working diagnosis", t, re.I) or not plain.fact_ok(t) or (wd.lower() in t.lower() and wd.lower() not in own.lower())  # noqa: E731
     c = {**c, "truth_norm": names[0]}
     opinion = '\n7. "Doctor\'s working diagnosis" in the CASE is only an opinion. Never list it as a fact and never use it as an argument.' if wd else ""
     prompt = f"""A list of possible diagnoses for the CASE below is fixed. Write the evidence for it.
@@ -228,7 +229,7 @@ Reply with JSON only: {{"facts":[{{"id":"f1","text":"short fact","source":"Histo
             return [f"a field is missing or has the wrong type: {e!r}"]
         p, ids = [], {f["id"] for f in r["facts"]}
         if not 4 <= len(ids) <= 12: p.append("give 4 to 12 facts")
-        if wd: p += [f"{f['id']} is not a fact of the CASE but the doctor's opinion: {f['text']!r}" for f in r["facts"] if not plain.fact_ok(f["text"])]
+        if wd: p += [f"{f['id']} is not a fact of the CASE but the doctor's opinion: {f['text']!r}" for f in r["facts"] if told(f["text"])]
         for d in r["differential"]:
             if not d["facts"] or set(d["facts"]) - ids: p.append(f"{d['name']}: cite at least one existing fact id")
         if len({tuple(sorted(d["facts"])) for d in r["differential"]}) < 3: p.append("the diagnoses rest on the same facts; cite for each one the facts that speak for it")
